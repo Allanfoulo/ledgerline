@@ -43,6 +43,19 @@ Create a journal account on the welcome screen, then save a Twelve Data API key 
 
 This workspace is linked through `.env.local` to its Convex development deployment. Run `npx convex dev` to sync backend changes. For another deployment, configure Convex Auth using its setup instructions and set a 64-character random hex `JOURNAL_ENCRYPTION_KEY` as a Convex deployment environment variable. Keep this encryption key stable: changing it makes existing saved API keys unreadable. Never commit `.env.local` or secrets.
 
+## AI chart analysis and calibration
+
+Chart-image analysis supports OpenRouter with `openai/gpt-5.6-luna` and the existing personal-key provider. A user chooses a provider and explicitly starts analysis; SidePrint sends the uploaded chart and the selected immutable strategy context to that provider, then presents editable, unverified suggestions. There is no automatic provider fallback.
+
+To enable shared OpenRouter access on a Convex deployment:
+
+1. Keep the deployment's existing stable `JOURNAL_ENCRYPTION_KEY` configured. Shared provider credentials use the same server-side AES-GCM encryption.
+2. Set `SUPER_ADMIN_EMAIL` in the Convex deployment environment to the super-admin's sign-in email. For example: `npx convex env set SUPER_ADMIN_EMAIL admin@example.com`. The comparison ignores letter case and surrounding whitespace. Do not add an account email to source code or a checked-in file.
+3. After syncing the Convex functions to that deployment, sign in as that account and open **AI calibration**. Paste an OpenRouter inference API key; SidePrint validates it before replacing the active key. Management and provisioning keys are not accepted for inference.
+4. Use **Refresh usage** to load OpenRouter's current key usage and budget fields. That usage is reported for the OpenRouter key and may include calls outside SidePrint. The separate SidePrint section shows its recorded chart-analysis requests, token counts, and provider-reported costs. Missing provider metrics remain unavailable; SidePrint does not estimate costs.
+
+Only the configured super-admin can see the calibration navigation or read its configuration and usage data. The server independently checks access for every calibration operation. The plaintext OpenRouter key is write-only, encrypted in Convex, and never returned to the browser. All authenticated journal users can select the configured OpenRouter provider in the chart-analysis workflow.
+
 ## Password recovery
 
 In the Convex dashboard for the linked deployment, add `RESEND_API_KEY` (a Resend sending API key) and `AUTH_EMAIL_FROM` (a sender address permitted by your Resend account) as environment variables. Do not put the key in the browser or commit it. For broader delivery, verify a domain with Resend and use an address on that domain. After syncing the backend, use **Sign in → Forgot password?** and enter the journal account email. The email contains a single-use code that expires after 15 minutes. Enter the code and a new password; Convex Auth invalidates the account's other sessions. A generic message avoids revealing whether an account exists, so check the deployment logs and Resend configuration if no email arrives. Verify delivery before signing out of your existing session.

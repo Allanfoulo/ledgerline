@@ -17,8 +17,9 @@ import TradePrintCaptureWorker from './TradePrintCaptureWorker'
 import TradePrintArtifact from './TradePrintArtifact'
 import ExecutionPlans from './ExecutionPlans'
 import PrintReviewHub from './PrintReviewHub'
+import AiCalibration from './AiCalibration'
 
-type Page = 'dashboard' | 'trades' | 'notes' | 'detail' | 'settings' | 'manage' | 'strategies' | 'reports' | 'backtest' | 'execution-plans' | 'review-queue'
+type Page = 'dashboard' | 'trades' | 'notes' | 'detail' | 'settings' | 'ai-calibration' | 'manage' | 'strategies' | 'reports' | 'backtest' | 'execution-plans' | 'review-queue'
 type TradesTab = 'Day' | 'Week' | 'All'
 const latestSampleDate = tradeFixtures.map((trade) => trade.date).sort().at(-1) ?? ''
 
@@ -42,6 +43,7 @@ function Icon({ name, size = 18 }: { name: string; size?: number }) {
     arrow: <><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></>,
     close: <><path d="m6 6 12 12"/><path d="M18 6 6 18"/></>,
     calendar: <><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></>,
+    shield: <><path d="M12 3 19 6v5c0 4.7-2.8 8-7 10-4.2-2-7-5.3-7-10V6z"/><path d="m9 12 2 2 4-4"/></>,
   }
   return <svg {...common}>{paths[name] ?? paths.grid}</svg>
 }
@@ -144,6 +146,7 @@ function App() {
           <button className={`nav-item ${page === 'reports' ? 'active' : ''}`} onClick={() => setPage('reports')}><Icon name="chart"/><span>Reports</span></button>
           <button className={`nav-item ${page === 'backtest' ? 'active' : ''}`} onClick={() => setPage('backtest')}><Icon name="chart"/><span>Backtest</span></button>
           <button className={`nav-item ${page === 'settings' ? 'active' : ''}`} onClick={() => setPage('settings')}><Icon name="filter"/><span>Settings</span></button>
+          {backend.calibrationAccess === true && <button className={`nav-item ${page === 'ai-calibration' ? 'active' : ''}`} onClick={() => setPage('ai-calibration')}><Icon name="shield"/><span>AI calibration</span></button>}
         </nav>
         <div className="sidebar-bottom">
           <div className="account-card">
@@ -174,12 +177,13 @@ function App() {
         {page === 'reports' && <Reports trades={allTrades} />}
         {page === 'backtest' && <Suspense fallback={<div className="page-content" role="status">Loading backtesting…</div>}><Backtest /></Suspense>}
         {page === 'settings' && <div className="page-content"><PageHeading title="Settings" description="Manage your account and market data connection."/><section className="panel settings-panel">{backend.settings}{backend.error && <p className="replay-error" role="alert">{backend.error}</p>}</section></div>}
+        {page === 'ai-calibration' && backend.calibrationAccess === true && <AiCalibration/>}
       </main>
     </div>
   )
 }
 
-function pageTitle(page: Page) { return page === 'dashboard' ? 'Dashboard' : page === 'trades' ? 'Trades' : page === 'notes' ? 'Notebook' : page === 'settings' ? 'Settings' : page === 'manage' ? 'Accounts & trades' : page === 'strategies' ? 'Strategies' : page === 'reports' ? 'Reports' : page === 'backtest' ? 'Backtest' : page === 'execution-plans' ? 'Execution Plans' : page === 'review-queue' ? 'Review Queue' : 'Trade detail' }
+function pageTitle(page: Page) { return page === 'dashboard' ? 'Dashboard' : page === 'trades' ? 'Trades' : page === 'notes' ? 'Notebook' : page === 'settings' ? 'Settings' : page === 'ai-calibration' ? 'AI Calibration' : page === 'manage' ? 'Accounts & trades' : page === 'strategies' ? 'Strategies' : page === 'reports' ? 'Reports' : page === 'backtest' ? 'Backtest' : page === 'execution-plans' ? 'Execution Plans' : page === 'review-queue' ? 'Review Queue' : 'Trade detail' }
 
 function PageHeading({ title, description, actions }: { title: string; description: string; actions?: React.ReactNode }) {
   return <div className="page-heading"><div><h1>{title}</h1><p>{description}</p></div>{actions && <div className="heading-actions">{actions}</div>}</div>

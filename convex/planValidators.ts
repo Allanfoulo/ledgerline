@@ -1,5 +1,13 @@
 import { v } from 'convex/values'
 
+export const chartAnalysisUsage = v.object({
+  inputTokens: v.optional(v.number()),
+  outputTokens: v.optional(v.number()),
+  totalTokens: v.optional(v.number()),
+  costUsd: v.optional(v.number()),
+  generationId: v.optional(v.string()),
+})
+
 export const priceRange = v.object({ low: v.optional(v.number()), high: v.optional(v.number()) })
 
 export const planContent = v.object({

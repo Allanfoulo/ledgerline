@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useAction, useMutation, useQuery } from 'convex/react'
 import { api } from '../convex/_generated/api'
 import type { Id } from '../convex/_generated/dataModel'
-import { chartAnalysisProviderCatalog, parseChartAnalysis, type ChartAnalysisDraft, type ChartSuggestion } from './domain/chartAnalysis'
+import { chartAnalysisProviderCatalog, parseChartAnalysis, type ChartAnalysisDraft, type ChartAnalysisUsage, type ChartSuggestion } from './domain/chartAnalysis'
 
 const imageApi = (api as any).planImages
 const maxOriginalBytes = 8 * 1024 * 1024
@@ -15,7 +15,7 @@ type SuggestionField = (typeof suggestionFields)[number][0]
 
 type ImageItem = { id: Id<'planImages'>; createdAt: number; mimeType: string; size: number }
 type StrategyChoice = { id: Id<'strategyVersions'>; strategyId: Id<'strategies'>; name: string; version: number; description: string; rules: string[]; signals: Array<{ name: string; description: string }> }
-type PendingAnalysis = { imageId: Id<'planImages'>; provider: string; model: string }
+type PendingAnalysis = { imageId: Id<'planImages'>; provider: string; model: string; usage?: ChartAnalysisUsage }
 
 function fileDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -126,9 +126,9 @@ export default function PlanImageWorkflow({ planId, revision, onRevisionChange, 
   async function analyzeImage(imageId: Id<'planImages'>) {
     setBusy(true); setError(''); setMessage(''); setDraft(null); setPendingAnalysis(null)
     try {
-      const result = await analyze({ imageId, strategyVersionId: strategyVersionId || undefined, provider: providerId, model: modelId }) as { provider: string; model: string; suggestions: ChartAnalysisDraft }
+      const result = await analyze({ imageId, strategyVersionId: strategyVersionId || undefined, provider: providerId, model: modelId }) as { provider: string; model: string; suggestions: ChartAnalysisDraft; usage?: ChartAnalysisUsage }
       setDraft(result.suggestions)
-      setPendingAnalysis({ imageId, provider: result.provider, model: result.model })
+      setPendingAnalysis({ imageId, provider: result.provider, model: result.model, usage: result.usage })
       setMessage('Suggestions are ready. Review and edit them before applying anything to the plan.')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Chart analysis failed. Manual planning is still available.')

@@ -16,7 +16,7 @@ import { alignSamples, tradeSignature } from './application/alignSamples'
 import type { Candle, SamplePrice } from './application/alignSamples'
 
 type Backend = {
-  configured: boolean; authenticated: boolean; keyConfigured: boolean; error: string
+  configured: boolean; authenticated: boolean; keyConfigured: boolean; calibrationAccess: boolean | undefined; error: string
   signOut: () => Promise<void>
   dayNotes: Record<string, string>; tradeNotes: Record<string, string>
   samplePrices: Record<string, SamplePrice>
@@ -31,7 +31,7 @@ type Backend = {
   settings: React.ReactNode
 }
 const unavailable = async (): Promise<never> => { throw new Error('Connect Convex and sign in first') }
-const empty: Backend = { configured: false, authenticated: false, keyConfigured: false, error: '', signOut: unavailable, dayNotes: {}, tradeNotes: {}, samplePrices: {}, accounts: [], accountId: '', setAccountId: () => {}, realTrades: [], tradesLoading: false, strategies: [], reviews: [], backtests: [], saveBacktest: unavailable, saveStrategy: unavailable, saveReview: unavailable, createAccount: unavailable, saveTrades: unavailable, saveNote: () => {}, candles: unavailable, settings: <p>Connect a Convex deployment to enable sign-in and API key settings. See the project README for setup.</p> }
+const empty: Backend = { configured: false, authenticated: false, keyConfigured: false, calibrationAccess: false, error: '', signOut: unavailable, dayNotes: {}, tradeNotes: {}, samplePrices: {}, accounts: [], accountId: '', setAccountId: () => {}, realTrades: [], tradesLoading: false, strategies: [], reviews: [], backtests: [], saveBacktest: unavailable, saveStrategy: unavailable, saveReview: unavailable, createAccount: unavailable, saveTrades: unavailable, saveNote: () => {}, candles: unavailable, settings: <p>Connect a Convex deployment to enable sign-in and API key settings. See the project README for setup.</p> }
 export const BackendContext = createContext<Backend>(empty)
 export const useBackend = () => useContext(BackendContext)
 
@@ -44,6 +44,7 @@ export function ConnectedBackend({ children }: { children: React.ReactNode }) {
   const connector = useConvexConnector(isAuthenticated, journal.accountId)
   const storedNotes = useQuery(api.notes.list, isAuthenticated ? {} : 'skip') as Array<{ kind: 'day' | 'trade'; key: string; text: string }> | undefined
   const keyConfigured = useQuery(api.secrets.status, isAuthenticated ? {} : 'skip') as boolean | undefined
+  const calibrationAccess = useQuery((api as any).adminAuth.canAccessCalibration, isAuthenticated ? {} : 'skip') as boolean | undefined
   const savedPrices = useQuery(api.samplePrices.list, isAuthenticated ? {} : 'skip') as SamplePrice[] | undefined
   const saveNoteMutation = useMutation(api.notes.save)
   const saveKey = useAction(api.secrets.save)
@@ -82,5 +83,5 @@ export function ConnectedBackend({ children }: { children: React.ReactNode }) {
   }, [isAuthenticated, keyConfigured, savedPrices])
   const alignedCount = trades.filter((trade) => samplePrices[trade.id]?.signature === tradeSignature(trade)).length
   const settingsWithAlignment = <SettingsView keyConfigured={keyConfigured} signOut={async () => { await signOut() }} saveKey={async (key) => { await saveKey({ key }) }} removeKey={async () => { await removeKey({}) }} aligned={alignedCount} total={trades.length} syncing={syncing} progress={progress} canAlign={!!keyConfigured && !!savedPrices} align={() => { void alignTrades() }} accountId={journal.accountId} accounts={journal.accounts} setAccountId={journal.setAccountId} connectorStatus={connector.connectorStatus} issueConnector={connector.issueConnector} revokeConnector={connector.revokeConnector}/>
-  return <BackendContext.Provider value={{ configured: true, authenticated: isAuthenticated, keyConfigured: !!keyConfigured, error, signOut, dayNotes, tradeNotes, samplePrices, ...journal, ...strategyData, ...backtestData, saveNote, candles: async (args) => getCandles(args) as Promise<Candle[]>, settings: settingsWithAlignment }}>{children}</BackendContext.Provider>
+  return <BackendContext.Provider value={{ configured: true, authenticated: isAuthenticated, keyConfigured: !!keyConfigured, calibrationAccess, error, signOut, dayNotes, tradeNotes, samplePrices, ...journal, ...strategyData, ...backtestData, saveNote, candles: async (args) => getCandles(args) as Promise<Candle[]>, settings: settingsWithAlignment }}>{children}</BackendContext.Provider>
 }

@@ -20,6 +20,20 @@ export type ChartAnalysisDraft = {
   signals: Array<ChartSuggestion<string>>
 }
 
+export type ChartAnalysisUsage = {
+  inputTokens?: number
+  outputTokens?: number
+  totalTokens?: number
+  costUsd?: number
+  generationId?: string
+}
+
+export type ChartAnalysisResult = {
+  suggestions: ChartAnalysisDraft
+  usage?: ChartAnalysisUsage
+  servedModel?: string
+}
+
 export type StrategyContext = {
   name: string
   description?: string
@@ -38,21 +52,58 @@ export type AnalysisProviderSelection = {
   modelId: string
 }
 
-/** Client-visible catalog; secrets and provider transport remain server-side. */
+/** Client-visible catalog; credential scope and provider transport remain server-side. */
 export const chartAnalysisProviderCatalog = [{
-  id: 'google', label: 'Google AI', keyLabel: 'Google AI API key',
+  id: 'openrouter', label: 'OpenRouter', keyLabel: 'OpenRouter API key', credentialScope: 'super_admin',
+  dataUseNotice: 'The uploaded chart and selected strategy context are sent to OpenRouter for analysis.',
+  models: [{ id: 'openai/gpt-5.6-luna', label: 'GPT-5.6 Luna' }],
+}, {
+  id: 'google', label: 'Google AI', keyLabel: 'Google AI API key', credentialScope: 'user',
   dataUseNotice: 'On Google’s free tier, submitted prompts and responses may be used to improve Google products.',
   models: [{ id: 'gemma-4-26b-a4b-it', label: 'Gemma 4 26B A4B' }],
 }] as const
 
+export function chartAnalysisProvider(providerId: string) {
+  return chartAnalysisProviderCatalog.find((provider) => provider.id === providerId)
+}
+
 export function supportsChartAnalysisProvider(providerId: string, modelId?: string) {
-  const provider = chartAnalysisProviderCatalog.find((item) => item.id === providerId)
+  const provider = chartAnalysisProvider(providerId)
   return !!provider && (!modelId || provider.models.some((model) => model.id === modelId))
+}
+
+export function supportsUserChartAnalysisProvider(providerId: string) {
+  return chartAnalysisProvider(providerId)?.credentialScope === 'user'
 }
 
 /** The application depends on this contract; an external provider implements it. */
 export interface ChartAnalysisProvider {
-  analyze(input: ChartAnalysisRequest, selection: AnalysisProviderSelection): Promise<ChartAnalysisDraft>
+  analyze(input: ChartAnalysisRequest, selection: AnalysisProviderSelection): Promise<ChartAnalysisResult>
+}
+
+/** Parse provider metering without trusting arbitrary or implausible response values. */
+export function parseChartAnalysisUsage(value: unknown): ChartAnalysisUsage | undefined {
+  if (value === undefined || value === null) return undefined
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('The analysis usage data is invalid.')
+  const record = value as Record<string, unknown>
+  const allowedKeys = new Set(['inputTokens', 'outputTokens', 'totalTokens', 'costUsd', 'generationId'])
+  if (Object.keys(record).some((key) => !allowedKeys.has(key))) throw new Error('The analysis usage data contains unsupported fields.')
+  const metric = (key: string, integer: boolean) => {
+    const raw = record[key]
+    if (raw === undefined) return undefined
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0 || raw > 1_000_000_000 || (integer && !Number.isInteger(raw))) throw new Error(`Invalid ${key} usage.`)
+    return raw
+  }
+  const generationId = record.generationId
+  if (generationId !== undefined && (typeof generationId !== 'string' || generationId.length > 200)) throw new Error('Invalid generation identifier.')
+  const result = {
+    inputTokens: metric('inputTokens', true),
+    outputTokens: metric('outputTokens', true),
+    totalTokens: metric('totalTokens', true),
+    costUsd: metric('costUsd', false),
+    generationId: typeof generationId === 'string' ? generationId : undefined,
+  }
+  return Object.values(result).some((item) => item !== undefined) ? result : undefined
 }
 
 /** Reject malformed or oversized provider output before it reaches a plan editor. */

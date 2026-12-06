@@ -8,6 +8,8 @@
  * @module
  */
 
+import type * as adminAuth from "../adminAuth.js";
+import type * as aiCalibration from "../aiCalibration.js";
 import type * as auth from "../auth.js";
 import type * as backtests from "../backtests.js";
 import type * as chartAnalysisProviders from "../chartAnalysisProviders.js";
@@ -35,6 +37,8 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  adminAuth: typeof adminAuth;
+  aiCalibration: typeof aiCalibration;
   auth: typeof auth;
   backtests: typeof backtests;
   chartAnalysisProviders: typeof chartAnalysisProviders;

@@ -1,13 +1,16 @@
 import { defineSchema, defineTable } from 'convex/server'
 import { v } from 'convex/values'
 import { authTables } from '@convex-dev/auth/server'
-import { chartAnalysisSuggestions, planContent } from './planValidators'
+import { chartAnalysisSuggestions, chartAnalysisUsage, planContent } from './planValidators'
 import { playbook } from './strategyValidators'
 
 export default defineSchema({
   ...authTables,
   secrets: defineTable({ owner: v.string(), ciphertext: v.string(), iv: v.string() }).index('by_owner', ['owner']),
   providerKeys: defineTable({ owner: v.string(), provider: v.string(), ciphertext: v.string(), iv: v.string() }).index('by_owner_provider', ['owner', 'provider']),
+  sharedProviderKeys: defineTable({ provider: v.string(), ciphertext: v.string(), iv: v.string(), label: v.optional(v.string()), updatedBy: v.string(), updatedAt: v.number(), lastValidatedAt: v.number() }).index('by_provider', ['provider']),
+  aiUsageEvents: defineTable({ provider: v.string(), model: v.string(), status: v.union(v.literal('completed'), v.literal('failed')), usage: v.optional(chartAnalysisUsage), createdAt: v.number() }).index('by_provider_created_at', ['provider', 'createdAt']),
+  aiUsageTotals: defineTable({ provider: v.string(), completedRequests: v.number(), failedRequests: v.number(), usageReportedRequests: v.number(), tokenReportedRequests: v.number(), inputTokenReportedRequests: v.number(), outputTokenReportedRequests: v.number(), totalTokenReportedRequests: v.number(), costReportedRequests: v.number(), inputTokens: v.number(), outputTokens: v.number(), totalTokens: v.number(), costUsd: v.number(), updatedAt: v.number() }).index('by_provider', ['provider']),
   notes: defineTable({ owner: v.string(), kind: v.union(v.literal('day'), v.literal('trade')), key: v.string(), text: v.string() }).index('by_owner', ['owner']),
   samplePrices: defineTable({ owner: v.string(), tradeId: v.string(), signature: v.string(), entry: v.number(), exit: v.number() }).index('by_owner', ['owner']),
   tradingAccounts: defineTable({ owner: v.string(), name: v.string(), currency: v.literal('USD'), brokerKey: v.optional(v.string()) }).index('by_owner', ['owner']),
@@ -17,7 +20,7 @@ export default defineSchema({
   tradeExecutions: defineTable({ owner: v.string(), accountId: v.id('tradingAccounts'), tradeId: v.id('journalTrades'), date: v.optional(v.string()), time: v.string(), action: v.union(v.literal('Buy'), v.literal('Sell')), price: v.number(), lots: v.number() }).index('by_owner_trade', ['owner', 'tradeId']),
   planImages: defineTable({ owner: v.string(), planId: v.id('executionPlans'), storageId: v.id('_storage'), previewStorageId: v.id('_storage'), mimeType: v.union(v.literal('image/png'), v.literal('image/jpeg'), v.literal('image/webp')), size: v.number(), createdAt: v.number() }).index('by_plan', ['planId']),
   pendingPlanUploads: defineTable({ owner: v.string(), planId: v.id('executionPlans'), createdAt: v.number(), expiresAt: v.number() }).index('by_plan', ['planId']),
-  planAnalysisRuns: defineTable({ owner: v.string(), planId: v.id('executionPlans'), imageId: v.id('planImages'), strategyVersionId: v.optional(v.id('strategyVersions')), provider: v.string(), model: v.string(), suggestions: chartAnalysisSuggestions, createdAt: v.number() }).index('by_plan', ['planId']),
+  planAnalysisRuns: defineTable({ owner: v.string(), planId: v.id('executionPlans'), imageId: v.id('planImages'), strategyVersionId: v.optional(v.id('strategyVersions')), provider: v.string(), model: v.string(), suggestions: chartAnalysisSuggestions, usage: v.optional(chartAnalysisUsage), createdAt: v.number() }).index('by_plan', ['planId']),
   strategies: defineTable({ owner: v.string(), name: v.string(), description: v.optional(v.string()), rules: v.array(v.string()), playbook: v.optional(playbook) }).index('by_owner', ['owner']),
   strategyVersions: defineTable({ owner: v.string(), strategyId: v.id('strategies'), version: v.number(), name: v.string(), description: v.string(), rules: v.array(v.string()), signals: v.array(v.object({ name: v.string(), description: v.string() })), playbook: v.optional(playbook), exampleIds: v.optional(v.array(v.id('strategyExamples'))), committedAt: v.number() }).index('by_strategy', ['strategyId']).index('by_owner', ['owner']),
   strategyExamples: defineTable({ owner: v.string(), strategyId: v.id('strategies'), storageId: v.id('_storage'), label: v.string(), kind: v.union(v.literal('qualifies'), v.literal('does_not_qualify')), notes: v.string(), mimeType: v.string(), size: v.number(), createdAt: v.number(), archived: v.optional(v.boolean()) }).index('by_strategy', ['strategyId']),

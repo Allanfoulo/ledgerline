@@ -6,7 +6,8 @@ import { chartAnalysisProviderCatalog } from './domain/chartAnalysis'
 const providerApi = (api as any).providerKeys
 
 export default function ProviderSettings() {
-  return <section className="settings-form connector-settings"><h2>Chart analysis providers</h2><p>Choose and configure a provider here. Keys are encrypted on the server and are never returned to the browser.</p>{chartAnalysisProviderCatalog.map((provider) => <ProviderKeySetting key={provider.id} provider={provider}/>)}</section>
+  const userProviders = chartAnalysisProviderCatalog.filter((provider) => provider.credentialScope === 'user')
+  return <section className="settings-form connector-settings"><h2>Chart analysis providers</h2><p>Personal provider keys are encrypted on the server and never returned to the browser. Shared OpenRouter access is managed by the SidePrint administrator and can be selected during chart analysis.</p>{userProviders.map((provider) => <ProviderKeySetting key={provider.id} provider={provider}/>)}</section>
 }
 
 function ProviderKeySetting({ provider }: { provider: (typeof chartAnalysisProviderCatalog)[number] }) {

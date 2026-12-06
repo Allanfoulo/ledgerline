@@ -1,6 +1,6 @@
 # OpenRouter chart analysis and AI Calibration
 
-**Status:** Proposed design; implementation pending spec review.
+**Status:** Implemented locally on `feature/openrouter-calibration`; Convex deployment and live-provider verification remain pending.
 
 ## Purpose
 
