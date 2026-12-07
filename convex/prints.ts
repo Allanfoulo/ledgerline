@@ -6,6 +6,7 @@ import { requireOwner, belongsTo } from './identity'
 import { buildPrintChart } from '../src/domain/printChart'
 
 function chartTrade(trade: Doc<'journalTrades'>, executions: Doc<'tradeExecutions'>[]) {
+  if (trade.state === 'open' || trade.exit === undefined || !trade.exitTime) throw new Error('This print has no closed execution.')
   return { id: String(trade._id), date: trade.date, ...(trade.exitDate ? { exitDate: trade.exitDate } : {}), pair: trade.pair, side: trade.side, lots: trade.lots, entry: trade.entry, exit: trade.exit, entryTime: trade.entryTime, exitTime: trade.exitTime, commission: trade.commission, swap: trade.swap, setup: trade.setup, tags: [], note: '', executions: executions.map(({ date, time, action, price, lots }) => ({ ...(date ? { date } : {}), time, action, price, lots })) }
 }
 
@@ -25,7 +26,7 @@ export const captureQueue = query({ args: { refresh: v.optional(v.number()) }, h
     const print = await ctx.db.get(job.printId)
     if (!print || !print.candles?.length || print.status !== 'pending_capture') continue
     const trade = await ctx.db.get(print.tradeId)
-    if (!trade || trade.accountId !== print.accountId || !belongsTo(trade.owner, owner) || !belongsTo(print.owner, owner)) continue
+    if (!trade || trade.state === 'open' || trade.exit === undefined || !trade.exitTime || trade.accountId !== print.accountId || !belongsTo(trade.owner, owner) || !belongsTo(print.owner, owner)) continue
     const executions = await ctx.db.query('tradeExecutions').withIndex('by_owner_trade', (q) => q.eq('owner', print.owner).eq('tradeId', trade._id)).collect()
     pending.push({ printId: print._id, tradeId: trade._id, pair: trade.pair, date: trade.date, ...(trade.exitDate ? { exitDate: trade.exitDate } : {}), side: trade.side, lots: trade.lots, entry: trade.entry, exit: trade.exit, entryTime: trade.entryTime, exitTime: trade.exitTime, commission: trade.commission, swap: trade.swap, setup: trade.setup, brokerSymbol: trade.brokerSymbol, executions: executions.map(({ date, time, action, price, lots }) => ({ ...(date ? { date } : {}), time, action, price, lots })), candles: print.candles, sourceRetrievedAt: print.sourceRetrievedAt, coverage: print.coverage })
     if (pending.length >= 3) break
@@ -101,7 +102,7 @@ export const artifact = query({ args: { tradeId: v.id('journalTrades') }, handle
   const owner = await requireOwner(ctx)
   const print = await ctx.db.query('tradePrints').withIndex('by_trade', (q) => q.eq('tradeId', tradeId)).unique()
   const trade = await ctx.db.get(tradeId)
-  if (!print || !trade || trade.accountId !== print.accountId || !belongsTo(print.owner, owner) || !belongsTo(trade.owner, owner)) return null
+  if (!print || !trade || trade.state === 'open' || trade.exit === undefined || !trade.exitTime || trade.accountId !== print.accountId || !belongsTo(print.owner, owner) || !belongsTo(trade.owner, owner)) return null
   const account = await ctx.db.get(print.accountId)
   if (!account || !belongsTo(account.owner, owner)) return null
   const executions = await ctx.db.query('tradeExecutions').withIndex('by_owner_trade', (q) => q.eq('owner', print.owner).eq('tradeId', tradeId)).collect()

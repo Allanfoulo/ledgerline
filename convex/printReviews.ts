@@ -23,13 +23,14 @@ type PlanDecisionDoc = Doc<'printPlanDecisions'>
 type PrintReviewDoc = Doc<'printReviews'>
 type ReviewVersionDoc = Doc<'printReviewVersions'>
 type QueueActionDoc = Doc<'reviewQueueActionStates'>
+type ClosedTradeDoc = Doc<'journalTrades'> & { exit: number; exitTime: string }
 
 async function ownedPrint(ctx: Ctx, printId: PrintId, owner: string) {
   const print = await ctx.db.get(printId)
   const trade = print ? await ctx.db.get(print.tradeId) : null
   const account = print ? await ctx.db.get(print.accountId) : null
-  if (!print || !trade || !account || print.origin !== 'mt5' || trade.accountId !== print.accountId || !belongsTo(print.owner, owner) || !belongsTo(trade.owner, owner) || !belongsTo(account.owner, owner)) throw new Error('Trade Print not found')
-  return { print, trade, account }
+  if (!print || !trade || !account || print.origin !== 'mt5' || trade.state === 'open' || trade.exit === undefined || !trade.exitTime || trade.accountId !== print.accountId || !belongsTo(print.owner, owner) || !belongsTo(trade.owner, owner) || !belongsTo(account.owner, owner)) throw new Error('Trade Print not found')
+  return { print, trade: trade as ClosedTradeDoc, account }
 }
 
 async function ownedPlan(ctx: Ctx, planId: PlanId, owner: string) {

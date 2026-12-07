@@ -6,6 +6,7 @@ import { useConvexExecutionPlans } from './adapters/useConvexExecutionPlans'
 import type { ExecutionPlanDetail, ExecutionPlanStatus } from './adapters/useConvexExecutionPlans'
 import PlanImageWorkflow from './PlanImageWorkflow'
 import { PlanVersionEvidence } from './PlanImages'
+import { acceptChartAnalysis } from './application/acceptChartAnalysis'
 
 type Mode = 'guided' | 'quick'
 type EditMode = 'draft' | 'revision' | 'view'
@@ -29,12 +30,6 @@ function numberValue(value: string) {
   return Number.isFinite(result) ? result : undefined
 }
 
-function priceValue(value: string) {
-  if (!value.trim()) return undefined
-  const result = Number(value.replaceAll(',', '').trim())
-  return Number.isFinite(result) && result > 0 ? result : undefined
-}
-
 function PlanField({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return <label className="plan-field"><span>{label}</span>{children}{hint && <small>{hint}</small>}</label>
 }
@@ -47,10 +42,10 @@ function PriceRangeFields({ label, value, disabled, onChange }: { label: string;
   return <fieldset className="plan-price-range"><legend>{label} (optional)</legend><div className="plan-field-grid"><label className="plan-field"><span>Lower price</span><input type="number" min="0" step="any" value={value?.low ?? ''} disabled={disabled} onChange={(event) => update('low', event.target.value)}/></label><label className="plan-field"><span>Upper price</span><input type="number" min="0" step="any" value={value?.high ?? ''} disabled={disabled} onChange={(event) => update('high', event.target.value)}/></label></div><small>Enter both bounds. The area is a user-checked level, not a verified quote.</small></fieldset>
 }
 
-export default function ExecutionPlans({ initialPlanId, onReviewNoTrade }: { initialPlanId?: string; onReviewNoTrade?: (planId: string) => void }) {
+export default function ExecutionPlans({ initialPlanId, onReviewNoTrade, embedded = false, accountId, onStartExecution }: { initialPlanId?: string; onReviewNoTrade?: (planId: string) => void; embedded?: boolean; accountId?: string; onStartExecution?: (selection: { planId: string; planVersionId: string; accountId?: string; content: ExecutionPlanContent }) => void }) {
   const backend = useBackend()
   const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null)
-  const data = useConvexExecutionPlans(backend.authenticated, selectedPlanId)
+  const data = useConvexExecutionPlans(backend.authenticated, selectedPlanId, embedded ? accountId : undefined, embedded ? 'pre_market' : undefined)
   const [newAccountId, setNewAccountId] = useState('')
   const [mode, setMode] = useState<Mode>('guided')
   const [editMode, setEditMode] = useState<EditMode>('view')
@@ -70,6 +65,13 @@ export default function ExecutionPlans({ initialPlanId, onReviewNoTrade }: { ini
   useEffect(() => {
     if (initialPlanId && data.plans.some((plan) => plan.id === initialPlanId)) setSelectedPlanId(initialPlanId)
   }, [initialPlanId, data.plans])
+
+  useEffect(() => {
+    if (!embedded) return
+    setNewAccountId(accountId ?? '')
+    setSelectedPlanId(null)
+    loadedPlan.current = null
+  }, [embedded, accountId])
 
   useEffect(() => {
     if (!active) return
@@ -115,7 +117,7 @@ export default function ExecutionPlans({ initialPlanId, onReviewNoTrade }: { ini
     setMessage('')
     try {
       const blank = blankExecutionPlan()
-      const id = await data.createDraft(newAccountId || undefined, blank)
+      const id = await data.createDraft(embedded ? accountId : newAccountId || undefined, blank, 'pre_market')
       loadedPlan.current = null
       setSelectedPlanId(id)
       setMode('guided')
@@ -261,11 +263,11 @@ export default function ExecutionPlans({ initialPlanId, onReviewNoTrade }: { ini
   const displayedContent = editMode === 'view' ? displayedVersion?.content : content
   const readOnly = editMode === 'view'
 
-  return <div className="page-content execution-plans-page">
-    <div className="page-heading"><div><h1>Execution Plans</h1><p>Record the thinking behind a possible trade. Plans do not place orders.</p></div><div className="heading-actions">
+  return <div className={embedded ? 'execution-plans-embedded' : 'page-content execution-plans-page'}>
+    {!embedded && <div className="page-heading"><div><h1>Execution Plans</h1><p>Record the thinking behind a possible trade. Plans do not place orders.</p></div><div className="heading-actions">
       <label className="plan-account-picker"><span>New plan account</span><select value={newAccountId} onChange={(event) => setNewAccountId(event.target.value)}><option value="">Unlinked plan</option>{backend.accounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select></label>
       <button className="button button-primary" type="button" disabled={busy} onClick={() => { void createPlan() }}>New plan</button>
-    </div></div>
+    </div></div>}
 
     <div className="plan-layout">
       <aside className="panel plan-list-panel" aria-label="Your plans">
@@ -293,30 +295,7 @@ export default function ExecutionPlans({ initialPlanId, onReviewNoTrade }: { ini
             else setMessage(unique.length ? 'The plan already has 20 conditions. Remove one to add more.' : 'These rules are already in the plan.')
             if (unique.length > available && additions.length) setMessage(`Added ${additions.length} rules. Remove conditions to make room for the remaining rules.`)
           }} onApply={(draft) => {
-            setContent((current) => {
-              const availableSlots = Math.max(0, 20 - current.confirmations.length)
-              const suggestedSignals = draft.signals.slice(0, availableSlots).map((signal): PlanConfirmation => ({
-                condition: signal.signalName?.trim() ? `${signal.signalName.trim()}: ${signal.value}` : signal.value,
-                role: 'supporting', status: 'not_seen', source: 'user',
-                sourceReference: `${signal.location ? `Approx. chart location ${Math.round(signal.location.xPercent)}% from left and ${Math.round(signal.location.yPercent)}% from top. ` : ''}${signal.basis}: ${signal.evidence}`.slice(0, 500),
-              }))
-              const invalidationRange = draft.invalidation?.priceRange
-              return {
-                ...current,
-                instrument: draft.instrument?.value.trim() && draft.instrument.value.length <= 32 ? draft.instrument.value.trim() : current.instrument,
-                timeframe: draft.timeframe?.value.trim() && draft.timeframe.value.length <= 24 ? draft.timeframe.value.trim() : current.timeframe,
-                hypothesis: draft.bias?.value ?? current.hypothesis,
-                entryConditions: draft.entry?.value ?? current.entryConditions,
-                entryRange: draft.entry?.priceRange ?? current.entryRange,
-                invalidationCondition: draft.invalidation?.value ?? current.invalidationCondition,
-                invalidationRange: draft.invalidation?.priceRange ?? current.invalidationRange,
-                invalidationLevel: invalidationRange && invalidationRange.low === invalidationRange.high ? invalidationRange.low : current.invalidationLevel,
-                targetRange: draft.target?.priceRange ?? current.targetRange,
-                exitRationale: draft.target?.value ?? current.exitRationale,
-                protectiveStop: priceValue(draft.protectiveStop?.value ?? '') ?? current.protectiveStop,
-                confirmations: [...current.confirmations, ...suggestedSignals],
-              }
-            })
+            setContent((current) => acceptChartAnalysis(current, draft))
             setDirty(true)
             if (draft.signals.length > Math.max(0, 20 - content.confirmations.length)) setMessage('Suggestions applied. Remove unused conditions to make room for the remaining strategy signal matches.')
             else setMessage('Suggestions copied into the editable plan. Check every value before committing.')
@@ -325,7 +304,7 @@ export default function ExecutionPlans({ initialPlanId, onReviewNoTrade }: { ini
           {displayedContent && renderContent(displayedContent, readOnly)}
           </div></div>
 
-          {editMode === 'view' && active.status === 'committed' && displayedVersion && <div className="plan-version-meta"><strong>Version {displayedVersion.version} · {displayedVersion.kind === 'original' ? 'Original snapshot' : 'Revision'}</strong><time dateTime={new Date(displayedVersion.committedAt).toISOString()}>Committed {timestamp(displayedVersion.committedAt)}</time>{displayedVersion.reason && <p>Revision reason: {displayedVersion.reason}</p>}<p>This plan is not linked to an execution. Its commit time alone does not establish that it was written before a trade.</p></div>}
+          {editMode === 'view' && active.status === 'committed' && displayedVersion && <div className="plan-version-meta"><strong>Version {displayedVersion.version} · {displayedVersion.kind === 'original' ? 'Original snapshot' : 'Revision'}</strong><time dateTime={new Date(displayedVersion.committedAt).toISOString()}>Committed {timestamp(displayedVersion.committedAt)}</time>{displayedVersion.reason && <p>Revision reason: {displayedVersion.reason}</p>}<p>This plan is not linked to an execution. Its commit time alone does not establish that it was written before a trade.</p>{embedded && onStartExecution && <button className="button button-primary" type="button" onClick={() => onStartExecution({ planId: active.id, planVersionId: displayedVersion.id, accountId: active.accountId, content: displayedVersion.content })}>Start execution</button>}</div>}
           {editMode === 'view' && active.status === 'draft' && <div className="plan-version-meta"><strong>Draft · Not committed</strong><p>No frozen version or server commit timestamp exists yet.</p></div>}
           {editMode === 'view' && active.status === 'cancelled' && <div className="plan-version-meta"><strong>Cancelled · No trade recorded here</strong><p>{active.closeReason}</p>{onReviewNoTrade && <button className="button button-quiet" type="button" onClick={() => onReviewNoTrade(active.id)}>Review no-trade outcome</button>}</div>}
           {editMode === 'view' && active.status === 'expired' && <div className="plan-version-meta"><strong>Expired · No trade recorded here</strong><p>{active.closeReason}</p>{onReviewNoTrade && <button className="button button-quiet" type="button" onClick={() => onReviewNoTrade(active.id)}>Review no-trade outcome</button>}</div>}

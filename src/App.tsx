@@ -5,7 +5,7 @@ import type { TradeWithPnl } from './types'
 import Replay from './Replay'
 import { useBackend } from './Backend'
 import { tradeSignature } from './application/alignSamples'
-import JournalEditor from './JournalEditor'
+import JournalEditor from './AddTradesWorkspace'
 import { StrategyPage, TradeStrategy } from './StrategyPage'
 import Reports from './Reports'
 const Backtest = lazy(() => import('./Backtest'))

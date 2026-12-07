@@ -62,11 +62,27 @@ export const draftContext = query({ args: { planId: v.id('executionPlans') }, ha
   return {
     strategyVersionId: strategyVersion && belongsTo(strategyVersion.owner, owner) ? strategyVersion._id : null,
     strategyId: strategyVersion && belongsTo(strategyVersion.owner, owner) ? strategyVersion.strategyId : null,
-    analysis: analysis && belongsTo(analysis.owner, owner) && analysis.planId === planId ? { provider: analysis.provider, model: analysis.model, createdAt: analysis.createdAt } : null,
+    analysis: analysis && belongsTo(analysis.owner, owner) && analysis.planId === planId ? { id: analysis._id, imageId: analysis.imageId, provider: analysis.provider, model: analysis.model, createdAt: analysis.createdAt, suggestions: analysis.reviewedSuggestions ?? analysis.suggestions, reviewState: analysis.reviewState ?? 'accepted' } : null,
   }
 } })
 
-export const setDraftContext = mutation({ args: { planId: v.id('executionPlans'), expectedRevision: v.number(), strategyVersionId: v.optional(v.id('strategyVersions')), analysis: v.optional(v.object({ imageId: v.id('planImages'), provider: v.string(), model: v.string(), suggestions: chartAnalysisSuggestions, usage: v.optional(chartAnalysisUsage) })) }, handler: async (ctx, { planId, expectedRevision, strategyVersionId, analysis }) => {
+export const reviewQueue = query({ args: { accountId: v.id('tradingAccounts') }, handler: async (ctx, { accountId }) => {
+  const owner = await requireOwner(ctx)
+  const account = await ctx.db.get(accountId)
+  if (!account || !belongsTo(account.owner, owner)) throw new Error('Account not found')
+  const plans = (await ctx.db.query('executionPlans').withIndex('by_owner', (q) => q.gte('owner', owner).lt('owner', `${owner}}`)).collect())
+    .filter((plan) => belongsTo(plan.owner, owner) && plan.accountId === accountId && plan.status === 'draft' && plan.workflowStage === 'ai_review')
+  const rows = []
+  for (const plan of plans) {
+    const selection = await ctx.db.query('planStrategySelections').withIndex('by_plan', (q) => q.eq('planId', plan._id)).unique()
+    const analysis = selection?.analysisRunId ? await ctx.db.get(selection.analysisRunId) : null
+    const currentAnalysis = analysis && analysis.planId === plan._id && belongsTo(analysis.owner, owner) ? analysis : null
+    rows.push({ id: plan._id, accountId: plan.accountId, title: plan.title, revision: plan.revision, updatedAt: plan.updatedAt, analysisRunId: currentAnalysis?._id, imageId: currentAnalysis?.imageId, provider: currentAnalysis?.provider, model: currentAnalysis?.model, reviewState: currentAnalysis?.reviewState ?? (currentAnalysis ? 'needs_review' : 'draft') })
+  }
+  return rows.sort((a, b) => b.updatedAt - a.updatedAt)
+} })
+
+export const setDraftContext = mutation({ args: { planId: v.id('executionPlans'), expectedRevision: v.number(), strategyVersionId: v.optional(v.id('strategyVersions')), reviewState: v.optional(v.union(v.literal('needs_review'), v.literal('accepted'))), analysis: v.optional(v.object({ imageId: v.id('planImages'), provider: v.string(), model: v.string(), suggestions: chartAnalysisSuggestions, usage: v.optional(chartAnalysisUsage) })) }, handler: async (ctx, { planId, expectedRevision, strategyVersionId, reviewState, analysis }) => {
   const owner = await requireOwner(ctx)
   const plan = await ctx.db.get(planId)
   if (!plan || !belongsTo(plan.owner, owner) || plan.status !== 'draft') throw new Error('Draft plan not found')
@@ -83,20 +99,55 @@ export const setDraftContext = mutation({ args: { planId: v.id('executionPlans')
     if (!supportsChartAnalysisProvider(analysis.provider, analysis.model)) throw new Error('Chart analysis provider or model is not configured')
     const suggestions = parseChartAnalysis(analysis.suggestions)
     const usage = parseChartAnalysisUsage(analysis.usage)
-    analysisRunId = await ctx.db.insert('planAnalysisRuns', { owner, planId, imageId: analysis.imageId, strategyVersionId, provider: analysis.provider, model: analysis.model, suggestions, usage, createdAt: Date.now() })
+    const existingSelection = await ctx.db.query('planStrategySelections').withIndex('by_plan', (q) => q.eq('planId', planId)).unique()
+    if (existingSelection?.analysisRunId && belongsTo(existingSelection.owner, owner)) {
+      const prior = await ctx.db.get(existingSelection.analysisRunId)
+      if (prior && belongsTo(prior.owner, owner) && (prior.reviewState ?? 'accepted') === 'needs_review') await ctx.db.patch(prior._id, { reviewState: 'superseded', reviewedAt: Date.now() })
+    }
+    analysisRunId = await ctx.db.insert('planAnalysisRuns', { owner, planId, imageId: analysis.imageId, strategyVersionId, provider: analysis.provider, model: analysis.model, suggestions, reviewState: reviewState ?? 'accepted', usage, createdAt: Date.now() })
   }
   const existing = await ctx.db.query('planStrategySelections').withIndex('by_plan', (q) => q.eq('planId', planId)).unique()
   if (existing && !belongsTo(existing.owner, owner)) throw new Error('Plan not found')
-  if (!strategyVersionId && !analysisRunId) {
+  const nextAnalysisRunId = analysisRunId ?? existing?.analysisRunId
+  if (!strategyVersionId && !nextAnalysisRunId) {
     if (existing) await ctx.db.delete(existing._id)
   } else if (existing) {
-    await ctx.db.patch(existing._id, { strategyVersionId, analysisRunId })
+    await ctx.db.patch(existing._id, { strategyVersionId, analysisRunId: nextAnalysisRunId })
   } else {
-    await ctx.db.insert('planStrategySelections', { owner, planId, strategyVersionId, analysisRunId })
+    await ctx.db.insert('planStrategySelections', { owner, planId, strategyVersionId, analysisRunId: nextAnalysisRunId })
   }
   const revision = plan.revision + 1
   await ctx.db.patch(planId, { revision, updatedAt: Date.now() })
+  return { revision, analysisRunId }
+} })
+
+export const saveReviewDraft = mutation({ args: { planId: v.id('executionPlans'), analysisRunId: v.id('planAnalysisRuns'), expectedRevision: v.number(), suggestions: chartAnalysisSuggestions }, handler: async (ctx, { planId, analysisRunId, expectedRevision, suggestions }) => {
+  const owner = await requireOwner(ctx)
+  const plan = await ctx.db.get(planId)
+  const analysis = await ctx.db.get(analysisRunId)
+  if (!plan || !analysis || !belongsTo(plan.owner, owner) || !belongsTo(analysis.owner, owner) || analysis.planId !== planId || plan.status !== 'draft' || plan.workflowStage !== 'ai_review') throw new Error('Chart review not found')
+  if (plan.revision !== expectedRevision) throw new Error('This review changed in another session. Reload it before saving.')
+  const selection = await ctx.db.query('planStrategySelections').withIndex('by_plan', (q) => q.eq('planId', planId)).unique()
+  if (!selection || !belongsTo(selection.owner, owner) || selection.analysisRunId !== analysisRunId || (analysis.reviewState ?? 'accepted') !== 'needs_review') throw new Error('This analysis is no longer awaiting review.')
+  const reviewedSuggestions = parseChartAnalysis(suggestions)
+  const revision = plan.revision + 1
+  await ctx.db.patch(analysisRunId, { reviewedSuggestions })
+  await ctx.db.patch(planId, { revision, updatedAt: Date.now() })
   return revision
+} })
+
+export const dismissReview = mutation({ args: { planId: v.id('executionPlans'), analysisRunId: v.id('planAnalysisRuns'), expectedRevision: v.number() }, handler: async (ctx, { planId, analysisRunId, expectedRevision }) => {
+  const owner = await requireOwner(ctx)
+  const plan = await ctx.db.get(planId)
+  const analysis = await ctx.db.get(analysisRunId)
+  if (!plan || !analysis || !belongsTo(plan.owner, owner) || !belongsTo(analysis.owner, owner) || analysis.planId !== planId || plan.status !== 'draft' || plan.workflowStage !== 'ai_review') throw new Error('Chart review not found')
+  if (plan.revision !== expectedRevision) throw new Error('This review changed in another session. Reload it before dismissing.')
+  const selection = await ctx.db.query('planStrategySelections').withIndex('by_plan', (q) => q.eq('planId', planId)).unique()
+  if (!selection || !belongsTo(selection.owner, owner) || selection.analysisRunId !== analysisRunId || (analysis.reviewState ?? 'accepted') !== 'needs_review') throw new Error('This analysis is no longer awaiting review.')
+  const now = Date.now()
+  await ctx.db.patch(analysisRunId, { reviewState: 'dismissed', reviewedAt: now })
+  await ctx.db.patch(planId, { revision: plan.revision + 1, updatedAt: now })
+  return plan.revision + 1
 } })
 
 export const createUploadUrl = mutation({ args: { planId: v.id('executionPlans') }, handler: async (ctx, { planId }) => {

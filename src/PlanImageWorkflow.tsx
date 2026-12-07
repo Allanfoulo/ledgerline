@@ -15,7 +15,7 @@ type SuggestionField = (typeof suggestionFields)[number][0]
 
 type ImageItem = { id: Id<'planImages'>; createdAt: number; mimeType: string; size: number }
 type StrategyChoice = { id: Id<'strategyVersions'>; strategyId: Id<'strategies'>; name: string; version: number; description: string; rules: string[]; signals: Array<{ name: string; description: string }> }
-type PendingAnalysis = { imageId: Id<'planImages'>; provider: string; model: string; usage?: ChartAnalysisUsage }
+type PendingAnalysis = { imageId: Id<'planImages'>; provider: string; model: string; usage?: ChartAnalysisUsage; analysisRunId?: Id<'planAnalysisRuns'> }
 
 function fileDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -46,20 +46,24 @@ async function makePreview(file: File) {
   }
 }
 
-export default function PlanImageWorkflow({ planId, revision, onRevisionChange, onApply, onAddRules }: {
+export default function PlanImageWorkflow({ planId, revision, onRevisionChange, onApply, onAddRules, reviewMode = false, onUseInPreMarket }: {
   planId: string
   revision: number
   onRevisionChange: (revision: number) => void
   onApply: (draft: ChartAnalysisDraft) => void
   onAddRules: (rules: string[]) => void
+  reviewMode?: boolean
+  onUseInPreMarket?: (draft: ChartAnalysisDraft, analysisRunId: string, revision: number) => void
 }) {
   const images = useQuery(imageApi.list, { planId: planId as Id<'executionPlans'> }) as ImageItem[] | undefined
-  const context = useQuery(imageApi.draftContext, { planId: planId as Id<'executionPlans'> }) as { strategyVersionId: Id<'strategyVersions'> | null; strategyId: Id<'strategies'> | null; analysis: { provider: string; model: string; createdAt: number } | null } | null | undefined
+  const context = useQuery(imageApi.draftContext, { planId: planId as Id<'executionPlans'> }) as { strategyVersionId: Id<'strategyVersions'> | null; strategyId: Id<'strategies'> | null; analysis: { id: Id<'planAnalysisRuns'>; imageId: Id<'planImages'>; provider: string; model: string; createdAt: number; suggestions: ChartAnalysisDraft; reviewState: string } | null } | null | undefined
   const strategies = useQuery(imageApi.strategyChoices, {}) as StrategyChoice[] | undefined
   const createUploadUrl = useMutation(imageApi.createUploadUrl)
   const attach = useMutation(imageApi.add)
   const remove = useMutation(imageApi.remove)
   const setDraftContext = useMutation(imageApi.setDraftContext)
+  const saveReviewDraft = useMutation(imageApi.saveReviewDraft)
+  const dismissReview = useMutation(imageApi.dismissReview)
   const analyze = useAction(imageApi.analyze)
   const initializedPlan = useRef('')
   const [strategyVersionId, setStrategyVersionId] = useState('')
@@ -80,7 +84,14 @@ export default function PlanImageWorkflow({ planId, revision, onRevisionChange, 
     if (context === undefined || initializedPlan.current === planId) return
     initializedPlan.current = planId
     setStrategyVersionId(context?.strategyVersionId ?? '')
-  }, [context, planId])
+    if (reviewMode && context?.analysis?.reviewState === 'needs_review') {
+      setDraft(context.analysis.suggestions)
+      setPendingAnalysis({ imageId: context.analysis.imageId, provider: context.analysis.provider, model: context.analysis.model, analysisRunId: context.analysis.id })
+    } else {
+      setDraft(null)
+      setPendingAnalysis(null)
+    }
+  }, [context, planId, reviewMode])
 
   async function upload(file: File | undefined) {
     if (!file) return
@@ -104,16 +115,16 @@ export default function PlanImageWorkflow({ planId, revision, onRevisionChange, 
     } finally { setBusy(false) }
   }
 
-  async function saveContext(nextStrategyVersionId: string, analysis?: PendingAnalysis & { suggestions: ChartAnalysisDraft }) {
+  async function saveContext(nextStrategyVersionId: string, analysis?: PendingAnalysis & { suggestions: ChartAnalysisDraft }, analysisReviewState?: 'needs_review' | 'accepted') {
     setBusy(true); setError(''); setMessage('')
     try {
-      const nextRevision = await setDraftContext({ planId, expectedRevision: revision, strategyVersionId: nextStrategyVersionId ? nextStrategyVersionId as Id<'strategyVersions'> : undefined, analysis }) as number
-      onRevisionChange(nextRevision)
+      const saved = await setDraftContext({ planId, expectedRevision: revision, strategyVersionId: nextStrategyVersionId ? nextStrategyVersionId as Id<'strategyVersions'> : undefined, reviewState: analysisReviewState, analysis }) as { revision: number; analysisRunId?: Id<'planAnalysisRuns'> }
+      onRevisionChange(saved.revision)
       setStrategyVersionId(nextStrategyVersionId)
-      return true
+      return saved
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'The strategy context could not be saved.')
-      return false
+      return null
     } finally { setBusy(false) }
   }
 
@@ -127,9 +138,16 @@ export default function PlanImageWorkflow({ planId, revision, onRevisionChange, 
     setBusy(true); setError(''); setMessage(''); setDraft(null); setPendingAnalysis(null)
     try {
       const result = await analyze({ imageId, strategyVersionId: strategyVersionId || undefined, provider: providerId, model: modelId }) as { provider: string; model: string; suggestions: ChartAnalysisDraft; usage?: ChartAnalysisUsage }
+      const pending = { imageId, provider: result.provider, model: result.model, usage: result.usage }
+      let analysisRunId: Id<'planAnalysisRuns'> | undefined
+      if (reviewMode) {
+        const saved = await saveContext(strategyVersionId, { ...pending, suggestions: result.suggestions }, 'needs_review')
+        if (!saved) return
+        analysisRunId = saved.analysisRunId
+      }
       setDraft(result.suggestions)
-      setPendingAnalysis({ imageId, provider: result.provider, model: result.model, usage: result.usage })
-      setMessage('Suggestions are ready. Review and edit them before applying anything to the plan.')
+      setPendingAnalysis({ ...pending, analysisRunId })
+      setMessage(reviewMode ? 'Analysis saved. Review and edit the extracted details before carrying them into a plan.' : 'Suggestions are ready. Review and edit them before applying anything to the plan.')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Chart analysis failed. Manual planning is still available.')
     } finally { setBusy(false) }
@@ -153,7 +171,7 @@ export default function PlanImageWorkflow({ planId, revision, onRevisionChange, 
     if (!draft || !pendingAnalysis) return
     setBusy(true); setError('')
     try {
-      const saved = await saveContext(strategyVersionId, { ...pendingAnalysis, suggestions: draft })
+      const saved = await saveContext(strategyVersionId, { ...pendingAnalysis, suggestions: draft }, 'accepted')
       if (!saved) return
       onApply(draft)
       setDraft(null); setPendingAnalysis(null)
@@ -163,21 +181,47 @@ export default function PlanImageWorkflow({ planId, revision, onRevisionChange, 
     } finally { setBusy(false) }
   }
 
+  async function persistReviewEdits() {
+    if (!draft || !pendingAnalysis?.analysisRunId) return
+    setBusy(true); setError(''); setMessage('')
+    try {
+      const nextRevision = await saveReviewDraft({ planId: planId as Id<'executionPlans'>, analysisRunId: pendingAnalysis.analysisRunId, expectedRevision: revision, suggestions: draft }) as number
+      onRevisionChange(nextRevision)
+      setMessage('Review edits saved. The original model suggestions remain in the record.')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not save review edits.')
+    } finally { setBusy(false) }
+  }
+
+  async function dismissCurrentReview() {
+    if (!pendingAnalysis?.analysisRunId) return
+    setBusy(true); setError(''); setMessage('')
+    try {
+      const nextRevision = await dismissReview({ planId: planId as Id<'executionPlans'>, analysisRunId: pendingAnalysis.analysisRunId, expectedRevision: revision }) as number
+      onRevisionChange(nextRevision)
+      setDraft(null); setPendingAnalysis(null)
+      setMessage('Review dismissed. Its image and analysis remain in the record.')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not dismiss this review.')
+    } finally { setBusy(false) }
+  }
+
   return <section className="plan-images" aria-labelledby="plan-images-title">
-    <div className="plan-image-heading"><div><h3 id="plan-images-title">Chart evidence and extraction</h3><p>Attach the original pre-market chart and optionally use a saved strategy version as context.</p></div></div>
+    <div className="plan-image-heading"><div><h3 id="plan-images-title">{reviewMode ? 'Chart analysis review' : 'Chart evidence and extraction'}</h3><p>{reviewMode ? 'Inspect the uploaded chart and verify each extracted detail. Nothing is applied until you choose a handoff.' : 'Attach the original pre-market chart and optionally use a saved strategy version as context.'}</p></div></div>
     <div className="plan-image-controls">
       <label>Choose chart image<input type="file" accept="image/png,image/jpeg,image/webp" disabled={busy} onChange={(event) => { void upload(event.target.files?.[0]); event.target.value = '' }}/><small>Original file stays in private Convex storage, up to 8 MB. A compressed preview is shown here.</small></label>
-      <label>Strategy version for this plan<select value={strategyVersionId} disabled={busy || !strategies} onChange={(event) => { void chooseStrategy(event.target.value) }}><option value="">No strategy</option>{strategies?.map((choice) => <option key={choice.id} value={choice.id}>{choice.name} · v{choice.version}</option>)}</select><small>Choose an immutable version; later strategy edits will not change this plan snapshot.</small></label>
+      <label>Strategy version for this analysis<select value={strategyVersionId} disabled={busy || !strategies || (reviewMode && !!pendingAnalysis)} onChange={(event) => { void chooseStrategy(event.target.value) }}><option value="">No strategy</option>{strategies?.map((choice) => <option key={choice.id} value={choice.id}>{choice.name} · v{choice.version}</option>)}</select><small>{reviewMode && pendingAnalysis ? 'This analysis is tied to the selected strategy version. Start a new analysis to use a different version.' : 'Choose an immutable version; signal labels are suggested only when the image supports them.'}</small></label>
       <label>Analysis provider<select value={providerId} disabled={busy} onChange={(event) => { const next = chartAnalysisProviderCatalog.find((item) => item.id === event.target.value); if (next) { setProviderId(next.id); setModelId(next.models[0].id) } }}>{chartAnalysisProviderCatalog.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
       <label>Model<select value={modelId} disabled={busy} onChange={(event) => setModelId(event.target.value)}>{provider.models.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
     </div>
-    {strategyVersionId && <div className="plan-strategy-snapshot"><strong>Pre-trade checklist</strong><p>Copy the selected playbook rules into your plan, then mark and edit them as you review the setup.</p><button type="button" className="button button-quiet" disabled={busy || !strategies?.find((choice) => choice.id === strategyVersionId)?.rules?.length} onClick={() => onAddRules(strategies?.find((choice) => choice.id === strategyVersionId)?.rules ?? [])}>Add strategy rules to plan</button></div>}
+    {!reviewMode && strategyVersionId && <div className="plan-strategy-snapshot"><strong>Pre-trade checklist</strong><p>Copy the selected playbook rules into your plan, then mark and edit them as you review the setup.</p><button type="button" className="button button-quiet" disabled={busy || !strategies?.find((choice) => choice.id === strategyVersionId)?.rules?.length} onClick={() => onAddRules(strategies?.find((choice) => choice.id === strategyVersionId)?.rules ?? [])}>Add strategy rules to plan</button></div>}
     <p className="plan-image-consent">Analysis sends the selected original chart and the chosen strategy version to {provider.label}. It does not submit trades or place orders. {provider.dataUseNotice} Check the provider’s current data terms before continuing.</p>
     {message && <p role="status">{message}</p>}{error && <p role="alert" className="plan-image-error">{error}</p>}
     <div className="plan-image-gallery">{images === undefined ? <p role="status">Loading attached charts…</p> : images.length ? images.map((image) => <article className="plan-image-card" key={image.id}>
       <ImagePreview id={image.id}/><div className="plan-image-meta"><span>{image.mimeType.replace('image/', '').toUpperCase()} · {(image.size / 1024 / 1024).toFixed(1)} MB original</span><div className="settings-actions"><button className="button button-quiet" type="button" disabled={busy} onClick={() => { void analyzeImage(image.id) }}>{busy ? 'Working…' : `Analyze with ${provider.label}`}</button><button className="button button-quiet" type="button" disabled={busy} onClick={() => { void remove({ imageId: image.id }).then(() => { setMessage('Chart removed from this draft.'); if (pendingAnalysis?.imageId === image.id) { setDraft(null); setPendingAnalysis(null) } }).catch(() => setError('Could not remove this chart.')) }}>Remove</button></div></div>
     </article>) : <p>No chart attached yet. You can still build and commit a plan manually.</p>}</div>
-    {draft && <div className="chart-suggestion-review"><div><h4>Suggested details</h4><p>These are unverified suggestions. Edit what you want to keep, then apply them to the draft.</p></div>
+    {reviewMode && context?.analysis?.reviewState === 'dismissed' && !draft && <div className="chart-review-dismissed"><strong>This analysis was dismissed.</strong><p>The image and provider output remain saved as review history.</p></div>}
+    {draft && <div className="chart-suggestion-review"><div><h4>{reviewMode ? 'Review extracted details' : 'Suggested details'}</h4><p>{reviewMode ? 'Check each value against the chart. Labels distinguish what is visible from model interpretation.' : 'These are unverified suggestions. Edit what you want to keep, then apply them to the draft.'}</p></div>
       {suggestionFields.map(([field, label]) => {
         const suggestion = draft[field] as ChartSuggestion<string> | undefined
         if (!suggestion) return null
@@ -188,7 +232,7 @@ export default function PlanImageWorkflow({ planId, revision, onRevisionChange, 
       })}
       {draft.signals.map((signal, index) => <div className="chart-suggestion" key={index}><label>Strategy signal label<input value={signal.signalName ?? ''} maxLength={80} onChange={(event) => setDraft((current) => current ? { ...current, signals: current.signals.map((item, position) => position === index ? { ...item, signalName: event.target.value.trim() ? event.target.value : undefined } : item) } : current)}/></label><label>Signal observation<input value={signal.value} maxLength={500} onChange={(event) => setDraft((current) => current ? { ...current, signals: current.signals.map((item, position) => position === index ? { ...item, value: event.target.value } : item) } : current)}/></label><small>{signal.basis === 'visible' ? 'Visible on chart' : 'Interpretation'} · {signal.evidence}{signal.location ? ` · Approx. image location ${Math.round(signal.location.xPercent)}% from left, ${Math.round(signal.location.yPercent)}% from top` : ''}</small></div>)}
       {!suggestionsReady && <p className="plan-image-error" role="status">Complete each suggestion and both bounds of any price range before applying.</p>}
-      <div className="settings-actions"><button type="button" className="button button-primary" disabled={busy || !pendingAnalysis || !suggestionsReady} onClick={() => { void applySuggestions() }}>Apply suggestions to editable plan</button><button type="button" className="button button-quiet" disabled={busy} onClick={() => { setDraft(null); setPendingAnalysis(null); setMessage('Suggestions discarded. Your plan was not changed.') }}>Discard suggestions</button></div>
+      <div className="settings-actions">{reviewMode ? <><button type="button" className="button button-quiet" disabled={busy || !pendingAnalysis?.analysisRunId || !suggestionsReady} onClick={() => { void persistReviewEdits() }}>Save review edits</button><button type="button" className="button button-primary" disabled={busy || !pendingAnalysis?.analysisRunId || !suggestionsReady} onClick={() => { if (pendingAnalysis?.analysisRunId) onUseInPreMarket?.(draft, pendingAnalysis.analysisRunId, revision) }}>Use in pre-market</button><button type="button" className="button button-quiet" disabled={busy || !pendingAnalysis?.analysisRunId} onClick={() => { void dismissCurrentReview() }}>Dismiss</button></> : <><button type="button" className="button button-primary" disabled={busy || !pendingAnalysis || !suggestionsReady} onClick={() => { void applySuggestions() }}>Apply suggestions to editable plan</button><button type="button" className="button button-quiet" disabled={busy} onClick={() => { setDraft(null); setPendingAnalysis(null); setMessage('Suggestions discarded. Your plan was not changed.') }}>Discard suggestions</button></>}</div>
     </div>}
   </section>
 }
