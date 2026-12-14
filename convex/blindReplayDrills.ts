@@ -6,7 +6,6 @@ import { belongsTo, requireOwner } from './identity'
 import { deriveBlindReplayWindow, openBlindReplayPosition, closeBlindReplayPosition, replayBlindCandlesThrough, validateBlindReplayThesis } from '../src/domain/blindReplayDrill'
 import type { BlindReplayCandle, BlindReplayThesis } from '../src/domain/blindReplayDrill'
 import { forexPnl } from '../src/domain/trade'
-import type { TradeInput } from '../src/domain/trade'
 import { blindReplayThesis as thesisValidator } from './blindReplayValidators'
 
 const sideValidator = v.union(v.literal('Long'), v.literal('Short'))

@@ -248,7 +248,7 @@ export const persistDraft = internalMutation({
 
 export const saveRecap = action({
   args: { draftId: v.id('aiReviewSummaryDrafts'), recap: v.string() },
-  handler: async (ctx, { draftId, recap }) => {
+  handler: async (ctx, { draftId, recap }): Promise<{ saved: boolean }> => {
     const owner = await requireOwnerAction(ctx)
     requireSummaryFeatureEnabled()
     return await ctx.runMutation((internal as any).aiReviewSummaries.saveRecapInternal, { owner, draftId, recap })
@@ -257,7 +257,7 @@ export const saveRecap = action({
 
 export const dismiss = action({
   args: { draftId: v.id('aiReviewSummaryDrafts') },
-  handler: async (ctx, { draftId }) => {
+  handler: async (ctx, { draftId }): Promise<{ dismissed: boolean }> => {
     const owner = await requireOwnerAction(ctx)
     requireSummaryFeatureEnabled()
     return await ctx.runMutation((internal as any).aiReviewSummaries.dismissInternal, { owner, draftId })

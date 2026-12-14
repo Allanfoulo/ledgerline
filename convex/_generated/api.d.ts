@@ -10,8 +10,12 @@
 
 import type * as adminAuth from "../adminAuth.js";
 import type * as aiCalibration from "../aiCalibration.js";
+import type * as aiReviewSummaries from "../aiReviewSummaries.js";
+import type * as aiReviewSummaryValidators from "../aiReviewSummaryValidators.js";
 import type * as auth from "../auth.js";
 import type * as backtests from "../backtests.js";
+import type * as blindReplayDrills from "../blindReplayDrills.js";
+import type * as blindReplayValidators from "../blindReplayValidators.js";
 import type * as chartAnalysisProviders from "../chartAnalysisProviders.js";
 import type * as connector from "../connector.js";
 import type * as executionPlans from "../executionPlans.js";
@@ -27,6 +31,7 @@ import type * as postTradeValidators from "../postTradeValidators.js";
 import type * as printReviews from "../printReviews.js";
 import type * as prints from "../prints.js";
 import type * as providerKeys from "../providerKeys.js";
+import type * as reviewSummaryProviders from "../reviewSummaryProviders.js";
 import type * as samplePrices from "../samplePrices.js";
 import type * as secrets from "../secrets.js";
 import type * as strategies from "../strategies.js";
@@ -41,8 +46,12 @@ import type {
 declare const fullApi: ApiFromModules<{
   adminAuth: typeof adminAuth;
   aiCalibration: typeof aiCalibration;
+  aiReviewSummaries: typeof aiReviewSummaries;
+  aiReviewSummaryValidators: typeof aiReviewSummaryValidators;
   auth: typeof auth;
   backtests: typeof backtests;
+  blindReplayDrills: typeof blindReplayDrills;
+  blindReplayValidators: typeof blindReplayValidators;
   chartAnalysisProviders: typeof chartAnalysisProviders;
   connector: typeof connector;
   executionPlans: typeof executionPlans;
@@ -58,6 +67,7 @@ declare const fullApi: ApiFromModules<{
   printReviews: typeof printReviews;
   prints: typeof prints;
   providerKeys: typeof providerKeys;
+  reviewSummaryProviders: typeof reviewSummaryProviders;
   samplePrices: typeof samplePrices;
   secrets: typeof secrets;
   strategies: typeof strategies;
