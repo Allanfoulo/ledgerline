@@ -2,7 +2,7 @@ import { useMutation, useQuery } from 'convex/react'
 import { api } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import type { ExecutionPlanContent } from '../domain/executionPlan'
-import type { NoTradeReviewContent, PrintReviewContent } from '../domain/printReview'
+import type { NoTradeReviewContent, PrintReviewContent, WeeklyAdherenceSummary } from '../domain/printReview'
 
 const printReviewsApi = api.printReviews
 
@@ -24,9 +24,12 @@ export type NoTradeReviewWorkspace = {
   review: ReviewRecord | null
 }
 
+export type WeeklyPrintProgress = { weekStart: string; weekEnd: string; eligible: number; reviewed: number; adherence: WeeklyAdherenceSummary }
+
 export function useConvexPrintReviews(authenticated: boolean, accountId: string | undefined, printId: string | null, planId: string | null) {
   const account = accountId ? { accountId: accountId as Id<'tradingAccounts'> } : {}
   const queue = useQuery(printReviewsApi.queue, authenticated ? account : 'skip')
+  const weeklyProgress = useQuery(printReviewsApi.weeklyProgress, authenticated ? account : 'skip') as WeeklyPrintProgress | undefined
   const tradeWorkspace = useQuery(printReviewsApi.tradeWorkspace, authenticated && printId ? { printId: printId as Id<'tradePrints'> } : 'skip')
   const noTradeWorkspace = useQuery(printReviewsApi.noTradeWorkspace, authenticated && planId ? { planId: planId as Id<'executionPlans'> } : 'skip')
 
@@ -38,6 +41,7 @@ export function useConvexPrintReviews(authenticated: boolean, accountId: string 
 
   return {
     queue,
+    weeklyProgress,
     tradeWorkspace,
     noTradeWorkspace,
     linkPlan: (input: { printId: string; planId: string; planVersionId: string; reason?: string }) => link({ printId: input.printId as Id<'tradePrints'>, planId: input.planId as Id<'executionPlans'>, planVersionId: input.planVersionId as Id<'executionPlanVersions'>, reason: input.reason }),

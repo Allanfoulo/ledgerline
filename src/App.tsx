@@ -8,7 +8,7 @@ import { tradeSignature } from './application/alignSamples'
 import JournalEditor from './AddTradesWorkspace'
 import { StrategyPage, TradeStrategy } from './StrategyPage'
 import Reports from './Reports'
-const Backtest = lazy(() => import('./Backtest'))
+const Backtest = lazy(() => import('./BacktestEnhanced'))
 import ThemeToggle from './ThemeToggle'
 import BrandLockup from './BrandLockup'
 import PrintBackfill from './PrintBackfill'

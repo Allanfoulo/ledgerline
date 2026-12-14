@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
-import { useConvexPrintReviews, type NoTradeReviewWorkspace, type TradeReviewWorkspace } from './adapters/useConvexPrintReviews'
+import { useConvexPrintReviews, type NoTradeReviewWorkspace, type TradeReviewWorkspace, type WeeklyPrintProgress } from './adapters/useConvexPrintReviews'
 import type { NoTradeReviewContent, ReviewAdherence, ReviewQueueItem, TradePrintReviewContent } from './domain/printReview'
 import { forexPnl } from './domain/trade'
 import TradePrintArtifact from './TradePrintArtifact'
@@ -132,6 +132,8 @@ export default function PrintReviewHub({ authenticated, accountId, initialPlanId
 
     {!target && <PostTradeReviewWorkspace authenticated={authenticated} accountId={accountId} mode={postTradeMode} onModeChange={setPostTradeMode} onOpenTrade={(id) => { setPostTradeMode(null); setTarget({ kind: 'trade', printId: id }) }}/>}
 
+    {!target && !postTradeMode && <WeeklyProgressPanel progress={data.weeklyProgress} loading={!data.weeklyProgress && authenticated}/>}
+
     {!target && !postTradeMode && <ReviewQueue items={reviewQueue} loading={!data.queue && authenticated} authenticated={authenticated} onOpen={openItem} actionTarget={actionTarget} setActionTarget={setActionTarget} actionKind={actionKind} setActionKind={setActionKind} actionReason={actionReason} setActionReason={setActionReason} snoozeDays={snoozeDays} setSnoozeDays={setSnoozeDays} onSubmitAction={submitQueueAction} onComplete={(item) => { void actOnItem(item, 'complete') }} busy={busy}/>}
 
     {target?.kind === 'trade' && <TradeReview workspace={workspace} loading={!workspace && authenticated} selectedCandidate={selectedCandidate} setSelectedCandidate={setSelectedCandidate} selectedCandidateDetail={selectedCandidateDetail} decisionReason={decisionReason} setDecisionReason={setDecisionReason} review={tradeReview} setReview={setTradeReview} busy={busy} onLink={() => {
@@ -153,6 +155,19 @@ export default function PrintReviewHub({ authenticated, accountId, initialPlanId
       void run(() => data.saveReview({ targetKind: 'no_trade_plan', planId: noTradeWorkspace.plan.id, expectedRevision: noTradeWorkspace.review?.revision ?? 0, action, content: noTradeReview }), action === 'complete' ? 'No-trade review completed and saved as a new version.' : 'No-trade review draft saved as a new version.')
     }}/ >}
   </div>
+}
+
+function WeeklyProgressPanel({ progress, loading }: { progress?: WeeklyPrintProgress; loading: boolean }) {
+  return <section className="panel weekly-progress" aria-labelledby="weekly-progress-title">
+    <div className="weekly-progress-heading"><div><h2 id="weekly-progress-title">Previous UTC week</h2><p>Counts come from your completed, self-reported trade reviews.</p></div>{progress && <span>{progress.weekStart} UTC</span>}</div>
+    {loading ? <p role="status">Loading weekly review data…</p> : !progress || progress.eligible === 0 ? <p>No closed Trade Prints fell in the previous UTC week.</p> : <>
+      <p className="weekly-progress-total">{progress.reviewed} of {progress.eligible} closed trades reviewed</p>
+      <div className="table-scroll"><table className="weekly-progress-table"><thead><tr><th>Review area</th><th>Followed</th><th>Deviated</th><th>Uncertain</th><th>Unanswered</th><th>Not applicable</th></tr></thead><tbody>
+        {(['entry', 'exit', 'risk'] as const).map((area) => { const counts = progress.adherence[area]; return <tr key={area}><th scope="row">{area[0].toUpperCase() + area.slice(1)} <small>{counts.answered} answered</small></th><td>{counts.followed}</td><td>{counts.deviated}</td><td>{counts.uncertain}</td><td>{counts.unanswered}</td><td>{counts.not_applicable}</td></tr> })}
+      </tbody></table></div>
+      <p className="weekly-progress-note">Answered denominators include “followed,” “deviated,” and “uncertain.” “Unanswered” and “not applicable” remain visible as separate counts.</p>
+    </>}
+  </section>
 }
 
 function ReviewQueue({ items, loading, authenticated, onOpen, actionTarget, setActionTarget, actionKind, setActionKind, actionReason, setActionReason, snoozeDays, setSnoozeDays, onSubmitAction, onComplete, busy }: {

@@ -5,12 +5,13 @@ import type { IChartApi, ISeriesApi, ISeriesMarkersPluginApi, SeriesMarker, UTCT
 import { DrawingManager } from 'lightweight-charts-drawing'
 import type { DrawingKind } from 'lightweight-charts-drawing'
 import { replayCandles } from './domain/backtest'
+import { DRAWING_LIBRARY_VERSION } from './domain/backtestArchive'
 import type { OpenPosition } from './domain/backtest'
 import type { TradeInput } from './domain/trade'
 
 type Candle = { time: string; open: number; high: number; low: number; close: number }
 
-export default function BacktestChart({ candles, index, pair, interval, date, positions, trades, canEnter, onBuy, onSell, onPause, children }: { candles: Candle[]; index: number; pair: string; interval: number; date: string; positions: OpenPosition[]; trades: TradeInput[]; canEnter: boolean; onBuy: () => boolean; onSell: () => boolean; onPause: () => void; children: ReactNode }) {
+export default function BacktestChart({ candles, index, pair, interval, date, positions, trades, canEnter, onBuy, onSell, onPause, children, readOnly = false, savedDrawingSnapshot, savedDrawingLibraryVersion, savedDrawingAnchorSemantics, onDrawingsChange }: { candles: Candle[]; index: number; pair: string; interval: number; date: string; positions: OpenPosition[]; trades: TradeInput[]; canEnter: boolean; onBuy: () => boolean; onSell: () => boolean; onPause: () => void; children: ReactNode; readOnly?: boolean; savedDrawingSnapshot?: string; savedDrawingLibraryVersion?: string; savedDrawingAnchorSemantics?: string; onDrawingsChange?: (json: string, count: number) => void }) {
   const shell = useRef<HTMLDivElement>(null)
   const container = useRef<HTMLDivElement>(null)
   const chart = useRef<IChartApi | null>(null)
@@ -23,10 +24,14 @@ export default function BacktestChart({ candles, index, pair, interval, date, po
   const [selectedCount, setSelectedCount] = useState(0)
   const [canUndo, setCanUndo] = useState(false)
   const [drawingMessage, setDrawingMessage] = useState('')
+  const [archiveError, setArchiveError] = useState('')
   const toolRef = useRef<DrawingKind | 'buy' | 'sell' | null>(null)
   const tradeActions = useRef({ onBuy, onSell, canEnter })
   tradeActions.current = { onBuy, onSell, canEnter }
   const drawings = useRef<DrawingManager | null>(null)
+  const onDrawingsChangeRef = useRef(onDrawingsChange)
+  onDrawingsChangeRef.current = onDrawingsChange
+  const archiveImported = useRef(false)
   const history = useRef<string[]>([])
   const restoring = useRef(false)
   const markerApi = useRef<ISeriesMarkersPluginApi<Time> | null>(null)
@@ -40,12 +45,14 @@ export default function BacktestChart({ candles, index, pair, interval, date, po
     markerApi.current = createSeriesMarkers(candleSeries, [])
     const manager = new DrawingManager(instance, candleSeries, { magnet: 'off', stayInDrawingMode: false })
     drawings.current = manager
+    archiveImported.current = false
     history.current = [manager.exportJSON()]
     const checkpoint = () => {
-      if (restoring.current) return
+      if (restoring.current || readOnly) return
       const snapshot = manager.exportJSON()
       if (history.current.at(-1) !== snapshot) history.current = [...history.current.slice(-99), snapshot]
       setCanUndo(history.current.length > 1)
+      onDrawingsChangeRef.current?.(snapshot, manager.drawings().length)
     }
     manager.on('change', (items) => setDrawingCount(items.length))
     manager.on('selection', (ids) => setSelectedCount(ids.length))
@@ -75,14 +82,31 @@ export default function BacktestChart({ candles, index, pair, interval, date, po
       if (!event.time || !value || !('open' in value) || typeof event.time !== 'number') { setHovered(null); return }
       setHovered({ time: new Date(event.time * 1000).toISOString().slice(0, 19), open: value.open, high: value.high, low: value.low, close: value.close })
     })
-    return () => { themeObserver.disconnect(); manager.destroy(); drawings.current = null; history.current = []; markerApi.current?.detach(); markerApi.current = null; instance.remove(); chart.current = null; series.current = null }
-  }, [pair])
+    onDrawingsChangeRef.current?.(manager.exportJSON(), manager.drawings().length)
+    return () => { themeObserver.disconnect(); manager.destroy(); drawings.current = null; history.current = []; archiveImported.current = false; markerApi.current?.detach(); markerApi.current = null; instance.remove(); chart.current = null; series.current = null }
+  }, [pair, readOnly])
 
   useEffect(() => {
     if (!series.current || !candles[index]) return
     const bars = replayCandles(candles, index, interval)
     series.current.setData(bars.map((bar) => ({ ...bar, time: (Date.parse(`${bar.time}Z`) / 1000) as UTCTimestamp })))
   }, [candles, index, pair, interval])
+
+  useEffect(() => {
+    if (!readOnly || !savedDrawingSnapshot || archiveImported.current || !drawings.current || !candles[index]) return
+    archiveImported.current = true
+    if (savedDrawingLibraryVersion !== DRAWING_LIBRARY_VERSION || savedDrawingAnchorSemantics !== 'utc-time-price') {
+      setArchiveError('These annotations use a different drawing format and were left untouched.')
+      return
+    }
+    try {
+      drawings.current.importJSON(savedDrawingSnapshot)
+      setDrawingCount(drawings.current.drawings().length)
+      setArchiveError('')
+    } catch {
+      setArchiveError('These annotations were saved in a format this chart version cannot read.')
+    }
+  }, [readOnly, savedDrawingSnapshot, savedDrawingLibraryVersion, savedDrawingAnchorSemantics, candles, index, interval])
 
   useEffect(() => {
     const toBucket = (time: string) => (Math.floor(Date.parse(`${date}T${time}:00Z`) / (interval * 60000)) * interval * 60) as UTCTimestamp
@@ -141,7 +165,7 @@ export default function BacktestChart({ candles, index, pair, interval, date, po
     restoring.current = true
     try { history.current.pop(); manager.setTool(null); manager.importJSON(history.current[history.current.length - 1]); manager.select([]) }
     finally { restoring.current = false }
-    setCanUndo(history.current.length > 1); setDrawingCount(manager.drawings().length); setSelectedCount(0); setDrawingMessage('Last drawing change undone.')
+    setCanUndo(history.current.length > 1); setDrawingCount(manager.drawings().length); setSelectedCount(0); setDrawingMessage('Last drawing change undone.'); onDrawingsChangeRef.current?.(history.current[history.current.length - 1], manager.drawings().length)
   }
 
   const deleteSelected = () => {
@@ -164,7 +188,7 @@ export default function BacktestChart({ candles, index, pair, interval, date, po
   const displayed = hovered ?? replayCandles(candles, index, interval).at(-1)
   const precision = pair === 'XAU/USD' ? 3 : 5
   return <div ref={shell} className={`backtest-chart-shell${expanded ? ' is-expanded' : ''}${fallback ? ' fullscreen-fallback' : ''}`}>
-    <div className="backtest-drawing-tools" role="group" aria-label="Chart drawing tools">
+    {!readOnly && <div className="backtest-drawing-tools" role="group" aria-label="Chart drawing tools">
       <button className="button button-quiet" type="button" disabled={!canEnter} aria-pressed={tool === 'buy'} onClick={() => chooseTool('buy')}>Buy</button>
       <button className="button button-quiet" type="button" disabled={!canEnter} aria-pressed={tool === 'sell'} onClick={() => chooseTool('sell')}>Sell</button>
       <button className="button button-quiet" type="button" aria-pressed={tool === 'trend-line'} onClick={() => chooseTool('trend-line')}>Trend line</button>
@@ -173,7 +197,7 @@ export default function BacktestChart({ candles, index, pair, interval, date, po
       <button className="button button-quiet" type="button" disabled={!selectedCount} onClick={deleteSelected}>Delete selected</button>
       <button className="button button-quiet" type="button" disabled={!canUndo} onClick={undoDrawing}>Undo</button>
       <span role="status">{drawingMessage || `${drawingCount} ${drawingCount === 1 ? 'drawing' : 'drawings'} · Drawings last for this session`}</span>
-    </div>
+    </div>}
     <div className="backtest-chart-toolbar" role="group" aria-label="Chart view controls">
       <button className="button button-quiet" type="button" onClick={() => zoom(1.4)} aria-label="Zoom out">−</button>
       <button className="button button-quiet" type="button" onClick={() => zoom(1 / 1.4)} aria-label="Zoom in">+</button>
@@ -182,9 +206,10 @@ export default function BacktestChart({ candles, index, pair, interval, date, po
     </div>
     <div className="backtest-chart-area">
       <div ref={container} className="backtest-light-chart" role="img" aria-label={`${pair} completed historical candles and current open`}/>
+      {archiveError && <p className="backtest-archive-warning" role="status">{archiveError}</p>}
       {displayed && <div className="backtest-candle-readout" aria-live="off"><strong>{pair} · {interval}m</strong><span>{displayed.time.replace('T', ' ')} UTC</span><span>O {displayed.open.toFixed(precision)}</span><span>H {displayed.high.toFixed(precision)}</span><span>L {displayed.low.toFixed(precision)}</span><span>C {displayed.close.toFixed(precision)}</span></div>}
     </div>
     <p className="chart-attribution">Charting by <a href="https://www.tradingview.com/" target="_blank" rel="noreferrer">TradingView</a> · Lightweight Charts™</p>
-    <div className="backtest-chart-controls">{children}</div>
+    {!readOnly && <div className="backtest-chart-controls">{children}</div>}
   </div>
 }

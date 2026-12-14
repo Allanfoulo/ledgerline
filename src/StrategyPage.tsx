@@ -19,6 +19,12 @@ const playbookFields: Array<{ key: keyof StrategyPlaybook; label: string; placeh
   { key: 'management', label: 'Trade management', placeholder: 'How do you manage an open trade?' },
 ]
 
+const starterTemplates: Array<{ id: string; name: string; description: string; rules: string[]; playbook: StrategyPlaybook }> = [
+  { id: 'trend-pullback', name: 'Trend and pullback', description: 'Illustrative starting structure for a directional setup with a planned retracement.', rules: ['Write the directional context before the session.', 'Wait for price to reach a pre-defined area of interest.', 'Require your chosen confirmation before considering entry.', 'Set the structural invalidation before execution.', 'Record the exit objective and risk limit in advance.'], playbook: { markets: 'Choose the instruments you have researched.', timeframes: 'Define context, setup, and confirmation timeframes.', context: 'Describe the conditions that support a directional idea and the pullback you want to observe.', signalSequence: 'Context first → pullback into the selected area → confirmation toward the original idea.', entry: 'Enter only after the pre-defined confirmation is complete.', invalidation: 'State the structural event that would disprove the setup.', protectiveStop: 'Place protection beyond the structure that invalidates the idea.', targets: 'Set an objective using levels or risk multiples you have tested.', management: 'Describe how you will manage the position without changing rules impulsively.' } },
+  { id: 'range-rotation', name: 'Range rotation', description: 'Illustrative starting structure for a bounded market with planned reactions at its edges.', rules: ['Define the range boundaries and timeframe in advance.', 'Wait for price to reach a chosen boundary.', 'Require a confirmed response before considering an entry.', 'Cancel the idea if price invalidates the range structure.', 'Record the exit objective before execution.'], playbook: { markets: 'Choose the instruments you have researched.', timeframes: 'Specify the range timeframe and confirmation timeframe.', context: 'Describe how you determine that the market is ranging and when the idea no longer applies.', signalSequence: 'Identify range → wait for a boundary test → require a defined response.', entry: 'Enter only after the chosen response is confirmed.', invalidation: 'Define the close or structural break that ends the range idea.', protectiveStop: 'Set the protective level beyond the selected invalidation structure.', targets: 'Define an exit area before entry; do not assume a full range rotation.', management: 'Record any planned partial exits and the conditions for adjustment.' } },
+  { id: 'breakout-retest', name: 'Breakout and retest', description: 'Illustrative starting structure for a level break followed by a separately confirmed retest.', rules: ['Mark the relevant boundary before a break occurs.', 'Require a candle close beyond the chosen boundary.', 'Wait for the planned retest or continuation condition.', 'Define what would make the break invalid.', 'Set risk and exit conditions before execution.'], playbook: { markets: 'Choose the instruments you have researched.', timeframes: 'Set the boundary timeframe and the execution timeframe.', context: 'Describe the structure or consolidation that defines the boundary.', signalSequence: 'Mark level → confirm close beyond it → wait for the chosen follow-through condition.', entry: 'Enter only after the planned retest or continuation confirmation.', invalidation: 'Specify the close or structure that would negate the breakout premise.', protectiveStop: 'Place protection beyond the invalidation structure.', targets: 'Define the exit objective from levels or risk multiples you have tested.', management: 'Write the conditions for holding, reducing, or closing the position.' } },
+]
+
 export function StrategyPage() {
   const backend = useBackend()
   const [editing, setEditing] = useState(false)
@@ -29,6 +35,12 @@ export function StrategyPage() {
   const [playbook, setPlaybook] = useState<StrategyPlaybook>(emptyPlaybook)
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
+
+  function loadTemplate(templateId: string) {
+    const template = starterTemplates.find((candidate) => candidate.id === templateId)
+    if (!template) return
+    setName(template.name); setDescription(template.description); setRules(template.rules.join('\n')); setPlaybook({ ...template.playbook }); setMessage('Illustrative template loaded into this editable draft. Review it before saving.')
+  }
 
   if (!backend.authenticated) return <div className="page-content"><h1>Strategies</h1><p>Sign in to create strategies.</p></div>
   return <div className="page-content journal-editor strategies-page">
@@ -44,6 +56,7 @@ export function StrategyPage() {
     {editing &&     <section className="panel editor-section workspace-section strategy-editor">
       <div className="strategy-editor-heading"><div><h2>{id ? 'Edit strategy' : 'New strategy'}</h2><span>{id ? 'Editing saved strategy' : 'Draft playbook'}</span></div></div>
       <p>Describe the approach in your own terms. The chart analyzer uses these definitions as context and never assumes one trading method.</p>
+      {!id && <div className="strategy-template-picker"><label htmlFor="strategy-template">Start with an illustrative template</label><select id="strategy-template" defaultValue="" onChange={(event) => { loadTemplate(event.target.value); event.target.value = '' }}><option value="">Choose a starting structure</option>{starterTemplates.map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}</select><p>Templates are editable examples, not signals or claims about performance. Saving your draft and committing a version are separate steps.</p></div>}
       <form className="settings-form" onSubmit={(event) => {
         event.preventDefault(); setBusy(true); setMessage('')
         void backend.saveStrategy(id, name, description, rules.split('\n').map((rule) => rule.trim()).filter(Boolean), playbook)

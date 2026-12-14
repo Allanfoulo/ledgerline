@@ -4,7 +4,7 @@ import { mutation, query } from './_generated/server'
 import type { MutationCtx, QueryCtx } from './_generated/server'
 import type { Doc, Id } from './_generated/dataModel'
 import { belongsTo, requireOwner } from './identity'
-import { classifyPlanTiming, orderReviewQueue, previousUtcWeekStart, rankPlanCandidates, validatePrintReview, type CandidatePlan, type PrintReviewContent, type RankedPlanCandidate, type ReviewQueueItem } from '../src/domain/printReview'
+import { classifyPlanTiming, orderReviewQueue, previousUtcWeekStart, rankPlanCandidates, summarizeWeeklyAdherence, validatePrintReview, type CandidatePlan, type PrintReviewContent, type RankedPlanCandidate, type ReviewQueueItem, type TradePrintReviewContent } from '../src/domain/printReview'
 
 const adherence = v.union(v.literal('unanswered'), v.literal('followed'), v.literal('deviated'), v.literal('uncertain'), v.literal('not_applicable'))
 const reviewContent = v.union(
@@ -251,6 +251,44 @@ export const queue = query({ args: { accountId: v.optional(v.id('tradingAccounts
   const owner = await requireOwner(ctx)
   const { items, totalActionable } = await buildQueueItems(ctx, owner, accountId)
   return { items, totalActionable }
+} })
+
+export const weeklyProgress = query({ args: { accountId: v.optional(v.id('tradingAccounts')) }, handler: async (ctx, { accountId }) => {
+  const owner = await requireOwner(ctx)
+  const allAccounts = await allOwnedAccounts(ctx, owner)
+  if (accountId && !allAccounts.some((account) => account._id === accountId)) throw new Error('Account not found')
+  const accounts = accountId ? allAccounts.filter((account) => account._id === accountId) : allAccounts
+  const weekStart = previousUtcWeekStart(Date.now())
+  const start = Date.parse(`${weekStart}T00:00:00.000Z`)
+  const end = start + 7 * 24 * 60 * 60 * 1000
+  const eligiblePrints = new Set<string>()
+  const completedReviews: TradePrintReviewContent[] = []
+  for (const account of accounts) {
+    const [prints, trades, reviews] = await Promise.all([
+      ctx.db.query('tradePrints').withIndex('by_owner_account', (q) => q.eq('owner', owner).eq('accountId', account._id)).collect(),
+      ctx.db.query('journalTrades').withIndex('by_owner_account', (q) => q.eq('owner', owner).eq('accountId', account._id)).collect(),
+      ctx.db.query('printReviews').withIndex('by_owner_account', (q) => q.eq('owner', owner).eq('accountId', account._id)).collect() as Promise<PrintReviewDoc[]>,
+    ])
+    const tradeById = new Map(trades.filter((trade) => belongsTo(trade.owner, owner) && trade.accountId === account._id && trade.state !== 'open' && trade.exit !== undefined && !!trade.exitTime).map((trade) => [String(trade._id), trade]))
+    const reviewByPrint = new Map(reviews.filter((review) => review.targetKind === 'trade_print' && review.printId && belongsTo(review.owner, owner)).map((review) => [String(review.printId), review]))
+    for (const print of prints) {
+      if (print.origin !== 'mt5' && print.origin !== 'screenshot' || !belongsTo(print.owner, owner) || print.accountId !== account._id) continue
+      const trade = tradeById.get(String(print.tradeId))
+      if (!trade) continue
+      const enteredAt = Date.parse(`${trade.date}T${trade.entryTime}:00.000Z`)
+      if (!Number.isFinite(enteredAt) || enteredAt < start || enteredAt >= end) continue
+      const key = String(print._id)
+      if (eligiblePrints.has(key)) continue
+      eligiblePrints.add(key)
+      const review = reviewByPrint.get(key)
+      if (!review || review.status !== 'complete' || !review.latestVersionId) continue
+      const version = await ctx.db.get(review.latestVersionId)
+      if (!version || version.reviewId !== review._id || version.status !== 'complete' || !belongsTo(version.owner, owner) || version.content.kind !== 'trade') continue
+      completedReviews.push(version.content)
+    }
+  }
+  const weekEnd = new Date(end).toISOString().slice(0, 10)
+  return { weekStart, weekEnd, eligible: eligiblePrints.size, reviewed: completedReviews.length, adherence: summarizeWeeklyAdherence(completedReviews) }
 } })
 
 export const tradeWorkspace = query({ args: { printId: v.id('tradePrints') }, handler: async (ctx, { printId }) => {
