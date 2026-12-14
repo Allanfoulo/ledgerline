@@ -11,6 +11,9 @@ import { useConvexBlindReplayDrills } from './adapters/useConvexBlindReplayDrill
 import type { BlindReplaySummary } from './adapters/useConvexBlindReplayDrills'
 import type { BlindReplayThesis } from './domain/blindReplayDrill'
 import { blindReplayDrillsEnabled } from './config/features'
+import { useConvexAiReviewSummaries } from './adapters/useConvexAiReviewSummaries'
+import type { ReviewSummaryContextSelection } from './domain/aiReviewSummary'
+import { aiReviewSummariesEnabled } from './config/features'
 
 type Target = { kind: 'trade'; printId: string } | { kind: 'no_trade'; planId: string }
 
@@ -169,7 +172,7 @@ export default function PrintReviewHub({ authenticated, accountId, initialPlanId
 
     {!target && !postTradeMode && <ReviewQueue items={reviewQueue} loading={!data.queue && authenticated} authenticated={authenticated} onOpen={openItem} actionTarget={actionTarget} setActionTarget={setActionTarget} actionKind={actionKind} setActionKind={setActionKind} actionReason={actionReason} setActionReason={setActionReason} snoozeDays={snoozeDays} setSnoozeDays={setSnoozeDays} onSubmitAction={submitQueueAction} onComplete={(item) => { void actOnItem(item, 'complete') }} busy={busy}/>}
 
-    {target?.kind === 'trade' && <TradeReview workspace={workspace} loading={!workspace && authenticated} selectedCandidate={selectedCandidate} setSelectedCandidate={setSelectedCandidate} selectedCandidateDetail={selectedCandidateDetail} decisionReason={decisionReason} setDecisionReason={setDecisionReason} review={tradeReview} setReview={setTradeReview} busy={busy} practiceEnabled={blindReplayDrillsEnabled} practiceDrills={practice.summaries ?? []} practiceLoading={blindReplayDrillsEnabled && !!workspace && !practice.summaries} practiceBusy={practiceBusy} onStartPractice={startPractice} onOpenPractice={(id) => { setPracticeError(''); setPracticeDrillId(id) }} onLink={() => {
+    {target?.kind === 'trade' && <TradeReview authenticated={authenticated} workspace={workspace} loading={!workspace && authenticated} selectedCandidate={selectedCandidate} setSelectedCandidate={setSelectedCandidate} selectedCandidateDetail={selectedCandidateDetail} decisionReason={decisionReason} setDecisionReason={setDecisionReason} review={tradeReview} setReview={setTradeReview} busy={busy} practiceEnabled={blindReplayDrillsEnabled} practiceDrills={practice.summaries ?? []} practiceLoading={blindReplayDrillsEnabled && !!workspace && !practice.summaries} practiceBusy={practiceBusy} onStartPractice={startPractice} onOpenPractice={(id) => { setPracticeError(''); setPracticeDrillId(id) }} onLink={() => {
       if (!workspace || !selectedCandidateDetail) return
       void run(() => data.linkPlan({ printId: workspace.print.id, planId: selectedCandidateDetail.planId, planVersionId: selectedCandidateDetail.versionId, reason: workspace.decision ? decisionReason : undefined }), `Linked ${selectedCandidateDetail.planTitle} version ${selectedCandidateDetail.version}.`)
     }} onNoPlan={() => {
@@ -227,8 +230,8 @@ function ReviewQueue({ items, loading, authenticated, onOpen, actionTarget, setA
   </section>
 }
 
-function TradeReview({ workspace, loading, selectedCandidate, setSelectedCandidate, selectedCandidateDetail, decisionReason, setDecisionReason, review, setReview, busy, practiceEnabled, practiceDrills, practiceLoading, practiceBusy, onStartPractice, onOpenPractice, onLink, onNoPlan, onUnlink, onSave }: {
-  workspace?: TradeReviewWorkspace; loading: boolean; selectedCandidate: string; setSelectedCandidate: (value: string) => void; selectedCandidateDetail?: TradeReviewWorkspace['candidates'][number]; decisionReason: string; setDecisionReason: (value: string) => void; review: TradePrintReviewContent; setReview: (value: TradePrintReviewContent) => void; busy: boolean; practiceEnabled: boolean; practiceDrills: BlindReplaySummary[]; practiceLoading: boolean; practiceBusy: boolean; onStartPractice: (reviewVersionId: string, expectedReviewRevision: number) => void; onOpenPractice: (drillId: string) => void; onLink: () => void; onNoPlan: () => void; onUnlink: () => void; onSave: (action: 'save' | 'complete') => void
+function TradeReview({ authenticated, workspace, loading, selectedCandidate, setSelectedCandidate, selectedCandidateDetail, decisionReason, setDecisionReason, review, setReview, busy, practiceEnabled, practiceDrills, practiceLoading, practiceBusy, onStartPractice, onOpenPractice, onLink, onNoPlan, onUnlink, onSave }: {
+  authenticated: boolean; workspace?: TradeReviewWorkspace; loading: boolean; selectedCandidate: string; setSelectedCandidate: (value: string) => void; selectedCandidateDetail?: TradeReviewWorkspace['candidates'][number]; decisionReason: string; setDecisionReason: (value: string) => void; review: TradePrintReviewContent; setReview: (value: TradePrintReviewContent) => void; busy: boolean; practiceEnabled: boolean; practiceDrills: BlindReplaySummary[]; practiceLoading: boolean; practiceBusy: boolean; onStartPractice: (reviewVersionId: string, expectedReviewRevision: number) => void; onOpenPractice: (drillId: string) => void; onLink: () => void; onNoPlan: () => void; onUnlink: () => void; onSave: (action: 'save' | 'complete') => void
 }) {
   if (loading || !workspace) return <section className="panel review-empty" role="status">Loading the Trade Print and its review history…</section>
   const trade = workspace.trade
@@ -276,8 +279,113 @@ function TradeReview({ workspace, loading, selectedCandidate, setSelectedCandida
     {linked && <PlanVersionEvidence versionId={linked.versionId}/>}
     <TradePrintArtifact tradeId={trade.id}/>
 
+    {aiReviewSummariesEnabled && <AiReviewSummaryPanel authenticated={authenticated} printId={workspace.print.id} review={review} setReview={setReview}/>}
+
     <ReviewForm review={review} setReview={setReview} status={workspace.review?.status} revision={workspace.review?.revision ?? 0} versions={workspace.review?.versions ?? []} planLinked={isLinked} busy={busy} onSave={onSave}/>
   </div>
+}
+
+const blankSummarySelection: ReviewSummaryContextSelection = { execution: false, reflection: false, pinnedPlan: false }
+
+function AiReviewSummaryPanel({ authenticated, printId, review, setReview }: { authenticated: boolean; printId: string; review: TradePrintReviewContent; setReview: (value: TradePrintReviewContent) => void }) {
+  const [selection, setSelection] = useState<ReviewSummaryContextSelection>(blankSummarySelection)
+  const [consentConfirmed, setConsentConfirmed] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [recapDraft, setRecapDraft] = useState('')
+  const [notice, setNotice] = useState('')
+  const [error, setError] = useState('')
+  const ai = useConvexAiReviewSummaries(authenticated, printId, selection)
+  const state = ai.state
+  const activeDraft = state?.drafts.find((draft) => draft.status === 'draft')
+  const savedRecap = activeDraft?.editedRecap ?? activeDraft?.summary.recap ?? ''
+  const previewSignature = JSON.stringify(state?.previewFacts ?? [])
+
+  useEffect(() => { setRecapDraft(savedRecap) }, [activeDraft?.id, activeDraft?.updatedAt, savedRecap])
+  useEffect(() => { setConsentConfirmed(false) }, [printId, state?.reviewVersionId, previewSignature])
+
+  async function generate() {
+    if (!state?.reviewId || !state.reviewVersionId || state.revision === undefined || !consentConfirmed || !state.previewFacts.length) return
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      await ai.generate({ reviewId: state.reviewId, reviewVersionId: state.reviewVersionId, expectedRevision: state.revision, consentConfirmed })
+      setConsentConfirmed(false)
+      setNotice('A private summary draft is ready. Review it before using any text.')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'The summary could not be generated. Review the record manually and try again.')
+    } finally { setBusy(false) }
+  }
+
+  async function saveEdit() {
+    if (!activeDraft) return
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      await ai.saveRecap(activeDraft.id, recapDraft)
+      setNotice('Your edited recap was saved to this private AI draft.')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'The recap edit could not be saved.')
+    } finally { setBusy(false) }
+  }
+
+  async function dismissDraft() {
+    if (!activeDraft) return
+    setBusy(true)
+    setError('')
+    try {
+      await ai.dismiss(activeDraft.id)
+      setNotice('The summary draft was hidden. Its review and execution records are unchanged.')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'The summary draft could not be hidden.')
+    } finally { setBusy(false) }
+  }
+
+  const canGenerate = !!state?.eligible && !!state.previewFacts.length && !!consentConfirmed && !busy
+  const citations = (ids: string[]) => ids.map((id) => {
+    const fact = activeDraft?.facts.find((item) => item.id === id)
+    return <span className="ai-summary-citation" key={id} title={fact?.value} aria-label={fact ? `${id}: ${fact.label}. ${fact.value}` : id}>{fact ? `${id} · ${fact.label}` : id}</span>
+  })
+
+  return <section className="ai-review-summary" aria-labelledby="ai-review-summary-heading">
+    <div className="ai-review-summary-heading">
+      <div><h2 id="ai-review-summary-heading">AI review companion</h2><p>Build an evidence-cited recap from a completed review. Every run is manual and leaves your review answers untouched.</p></div>
+      <span className="ai-summary-provider-label">OpenRouter · GPT-5.6 Luna</span>
+    </div>
+
+    {!authenticated ? <p className="ai-summary-feedback">Sign in to prepare a private review summary.</p> : !state ? <p className="ai-summary-feedback" role="status">Checking review eligibility…</p> : !state.eligible ? <p className="ai-summary-feedback">{state.reason}</p> : <>
+      {state.pinnedPlan && <p className="ai-summary-pinned-plan">This review pins <strong>{state.pinnedPlan.title} · version {state.pinnedPlan.version}</strong>. It is included only when you select that option below.</p>}
+      <fieldset className="ai-summary-context-options">
+        <legend>Choose what to include in this run</legend>
+        <label><input type="checkbox" checked={selection.execution} onChange={(event) => { setSelection({ ...selection, execution: event.target.checked }); setConsentConfirmed(false) }}/><span><strong>Recorded execution</strong><small>Instrument, direction, source, setup label, and up to 20 recorded fill actions, times, prices, and lot sizes.</small></span></label>
+        <label><input type="checkbox" checked={selection.reflection} onChange={(event) => { setSelection({ ...selection, reflection: event.target.checked }); setConsentConfirmed(false) }}/><span><strong>Your written reflection</strong><small>Only the written deviation note and takeaway from the completed version. Adherence selections are excluded.</small></span></label>
+        <label className={!state.pinnedPlan ? 'ai-summary-option-disabled' : undefined}><input type="checkbox" checked={selection.pinnedPlan} disabled={!state.pinnedPlan} onChange={(event) => { setSelection({ ...selection, pinnedPlan: event.target.checked }); setConsentConfirmed(false) }}/><span><strong>Plan version pinned to this review</strong><small>{state.pinnedPlan ? `Version ${state.pinnedPlan.version} only: title, instrument, timeframe, bias, thesis, context, entry conditions, invalidation, management, exit and abort notes, plus up to 12 confirmations. Numeric price/risk levels are not included.` : 'There is no pinned plan version on this review.'}</small></span></label>
+      </fieldset>
+
+      <details className="ai-summary-outbound-preview" open={!!state.previewFacts.length}>
+        <summary>Exact context prepared for OpenRouter · {state.previewFacts.length} fact{state.previewFacts.length === 1 ? '' : 's'}</summary>
+        {state.previewError ? <p role="status">{state.previewError}</p> : state.previewFacts.length ? <ul>{state.previewFacts.map((fact) => <li key={fact.id}><span>{fact.id} · {fact.label}</span><strong>{fact.value}</strong></li>)}</ul> : <p>Select at least one context section to preview the exact facts for this run.</p>}
+      </details>
+      <p className="ai-summary-privacy-note">Only the exact facts shown here are sent to OpenRouter. The request adds no chart image, fees, computed P&amp;L, or account/broker identifier fields. Your written notes or plan text could mention those details, so review the preview before approving. The result stays private and requires your review.</p>
+      <label className="ai-summary-consent"><input type="checkbox" checked={consentConfirmed} disabled={!state.previewFacts.length || !!state.previewError || busy} onChange={(event) => setConsentConfirmed(event.target.checked)}/><span>I approve sending the selected facts shown above to <strong>OpenRouter · GPT-5.6 Luna</strong> for this run.</span></label>
+      <button className="button button-primary ai-summary-generate" type="button" disabled={!canGenerate} onClick={() => void generate()}>{busy ? 'Preparing summary…' : 'Generate private summary'}</button>
+
+      {error && <p className="ai-summary-feedback ai-summary-error" role="alert">{error}</p>}
+      {notice && <p className="ai-summary-feedback" role="status">{notice}</p>}
+
+      {activeDraft && <div className="ai-summary-draft" aria-label="Private AI summary draft">
+        <div className="ai-summary-draft-heading"><div><h3>Private draft</h3><p>Created {new Date(activeDraft.createdAt).toLocaleString(undefined, { timeZone: 'UTC', dateStyle: 'medium', timeStyle: 'short' })} UTC · {activeDraft.model}</p></div><button type="button" className="text-button" disabled={busy} onClick={() => void dismissDraft()}>Hide draft</button></div>
+        <label className="ai-summary-recap"><span>Editable recap</span><textarea value={recapDraft} maxLength={1200} rows={4} onChange={(event) => setRecapDraft(event.target.value)} aria-describedby="ai-summary-recap-help"/></label>
+        <p id="ai-summary-recap-help" className="ai-summary-subnote">Citations below refer to the original AI recap. Your edit is stored separately.</p>
+        <div className="ai-summary-citation-list" aria-label="Recap evidence">{citations(activeDraft.summary.recapEvidenceFactIds)}</div>
+        <div className="ai-summary-observations"><h4>Evidence-backed observations</h4>{activeDraft.summary.observations.length ? activeDraft.summary.observations.map((observation, index) => <article key={`${activeDraft.id}-observation-${index}`}><p>{observation.text}</p><div className="ai-summary-citation-list">{citations(observation.evidenceFactIds)}</div></article>) : <p>No additional observations were returned.</p>}</div>
+        {!!activeDraft.summary.reflectiveQuestions.length && <div className="ai-summary-questions"><h4>Questions for your review</h4><ul>{activeDraft.summary.reflectiveQuestions.map((question, index) => <li key={`${activeDraft.id}-question-${index}`}>{question}</li>)}</ul></div>}
+        <div className="ai-summary-draft-actions"><button className="button button-quiet" type="button" disabled={busy || recapDraft === (activeDraft.editedRecap ?? activeDraft.summary.recap)} onClick={() => void saveEdit()}>Save recap edit</button><button className="button button-primary" type="button" disabled={busy || !recapDraft.trim()} onClick={() => setReview({ ...review, takeaway: recapDraft.trim() })}>Use recap in unsaved takeaway</button></div>
+        <p className="ai-summary-subnote">Using the recap changes only the unsaved takeaway field below. Use its Save review or Complete review action to write a new review version.</p>
+      </div>}
+    </>}
+  </section>
 }
 
 function ReviewForm({ review, setReview, status, revision, versions, planLinked, busy, onSave }: { review: TradePrintReviewContent; setReview: (value: TradePrintReviewContent) => void; status?: 'draft' | 'complete'; revision: number; versions: NonNullable<TradeReviewWorkspace['review']>['versions']; planLinked: boolean; busy: boolean; onSave: (action: 'save' | 'complete') => void }) {
