@@ -126,7 +126,7 @@ test('strategy choices are owner-scoped and draft evidence changes use an optimi
   const choices = await (strategyChoices as any)._handler(own.ctx, {})
   assert.deepEqual(choices.map((choice: any) => choice.id), ['strategy-v1'])
   const nextRevision = await (setDraftContext as any)._handler(own.ctx, { planId: 'plan-a', expectedRevision: 0, strategyVersionId: 'strategy-v1' })
-  assert.equal(nextRevision, 1)
+  assert.equal(nextRevision.revision, 1)
   assert.equal(own.rows.get('plan-a')?.revision, 1)
   assert.equal((await (draftContext as any)._handler(own.ctx, { planId: 'plan-a' })).strategyVersionId, 'strategy-v1')
   await assert.rejects(() => (setDraftContext as any)._handler(own.ctx, { planId: 'plan-a', expectedRevision: 0 }), /another session/)
@@ -143,9 +143,10 @@ test('analysis records and committed evidence retain the exact image, strategy, 
   const own = mockContext('user-a', rows)
   const suggestions = { instrument: { value: 'XAU/USD', basis: 'visible', evidence: 'Chart title' }, signals: [{ value: 'S1', basis: 'visible', evidence: 'Label S1', signalName: 'S1', location: { xPercent: 50, yPercent: 41 } }] }
   const nextRevision = await (setDraftContext as any)._handler(own.ctx, { planId: 'plan-a', expectedRevision: 0, strategyVersionId: 'strategy-v1', analysis: { imageId: 'image-a', provider: 'google', model: 'gemma-4-26b-a4b-it', suggestions } })
-  assert.equal(nextRevision, 1)
+  assert.equal(nextRevision.revision, 1)
   const analysisId = [...own.rows.values()].find((row) => row._table === 'planAnalysisRuns')?._id
   assert.ok(analysisId)
+  assert.equal(nextRevision.analysisRunId, analysisId)
   const selection = await (draftContext as any)._handler(own.ctx, { planId: 'plan-a' })
   assert.equal(selection.analysis.provider, 'google')
   assert.equal(selection.analysis.model, 'gemma-4-26b-a4b-it')

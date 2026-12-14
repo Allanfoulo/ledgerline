@@ -1,7 +1,7 @@
 import { v } from 'convex/values'
 import { action, internalQuery, mutation, query } from './_generated/server'
 import { internal } from './_generated/api'
-import type { Doc } from './_generated/dataModel'
+import type { Doc, Id } from './_generated/dataModel'
 import { requireOwner, belongsTo } from './identity'
 import { buildPrintChart } from '../src/domain/printChart'
 
@@ -109,7 +109,7 @@ export const artifact = query({ args: { tradeId: v.id('journalTrades') }, handle
   const capturedAt = print.capturedAt
   const sourceRetrievedAt = print.sourceRetrievedAt
   const chart = print.candles?.length && sourceRetrievedAt !== undefined ? buildPrintChart(chartTrade(trade, executions), print.candles, 'mt5_candles', new Date(sourceRetrievedAt).toISOString()) : null
-  return { status: print.status, imageAvailable: !!print.imageStorageId, capturedAt, sourceRetrievedAt, coverage: print.coverage, chart }
+  return { status: print.status, origin: print.origin, imageAvailable: !!print.imageStorageId, capturedAt, sourceRetrievedAt, coverage: print.coverage, chart }
 } })
 
 export const ownedImage = internalQuery({ args: { owner: v.string(), tradeId: v.id('journalTrades') }, handler: async (ctx, { owner, tradeId }) => {
@@ -121,14 +121,14 @@ export const ownedImage = internalQuery({ args: { owner: v.string(), tradeId: v.
 
 // Return bytes only to the signed-in owner. Storage URLs are bearer links and
 // are deliberately never returned to the browser.
-export const getImage = action({ args: { tradeId: v.id('journalTrades') }, handler: async (ctx, { tradeId }) => {
+export const getImage = action({ args: { tradeId: v.id('journalTrades') }, handler: async (ctx, { tradeId }): Promise<string | null> => {
   const owner = await requireOwner(ctx)
-  const storageId = await ctx.runQuery(internal.prints.ownedImage, { owner, tradeId })
+  const storageId: Id<'_storage'> | null = await ctx.runQuery(internal.prints.ownedImage, { owner, tradeId })
   if (!storageId) return null
   const blob = await ctx.storage.get(storageId)
-  if (!blob || blob.type !== 'image/png' || blob.size > 3_000_000) return null
+  if (!blob || !['image/png', 'image/jpeg', 'image/webp'].includes(blob.type) || blob.size > 8 * 1024 * 1024) return null
   const bytes = new Uint8Array(await blob.arrayBuffer())
   let binary = ''
   for (let start = 0; start < bytes.length; start += 0x8000) binary += String.fromCharCode(...bytes.subarray(start, start + 0x8000))
-  return `data:image/png;base64,${btoa(binary)}`
+  return `data:${blob.type};base64,${btoa(binary)}`
 } })

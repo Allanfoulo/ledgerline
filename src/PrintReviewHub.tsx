@@ -5,6 +5,7 @@ import type { NoTradeReviewContent, ReviewAdherence, ReviewQueueItem, TradePrint
 import { forexPnl } from './domain/trade'
 import TradePrintArtifact from './TradePrintArtifact'
 import { PlanVersionEvidence } from './PlanImages'
+import PostTradeReviewWorkspace, { type PostTradeMode } from './PostTradeReviewWorkspace'
 
 type Target = { kind: 'trade'; printId: string } | { kind: 'no_trade'; planId: string }
 
@@ -49,6 +50,7 @@ function initialNoTradeReview(workspace?: NoTradeReviewWorkspace): NoTradeReview
 
 export default function PrintReviewHub({ authenticated, accountId, initialPlanId, onOpenPlans }: { authenticated: boolean; accountId: string | undefined; initialPlanId?: string; onOpenPlans: (planId: string, accountId?: string) => void }) {
   const [target, setTarget] = useState<Target | null>(null)
+  const [postTradeMode, setPostTradeMode] = useState<PostTradeMode>(null)
   const printId = target?.kind === 'trade' ? target.printId : null
   const planId = target?.kind === 'no_trade' ? target.planId : null
   const data = useConvexPrintReviews(authenticated, accountId, printId, planId)
@@ -123,12 +125,14 @@ export default function PrintReviewHub({ authenticated, accountId, initialPlanId
 
   return <div className="page-content print-review-page">
     {target && <button className="back-button" type="button" onClick={() => { setTarget(null); setError(''); setMessage('') }}>Back to Review Queue</button>}
-    <div className="page-heading"><div><h1>{pageTitle}</h1><p>{target ? target.kind === 'trade' ? 'Review what happened using the recorded execution and your own observations.' : 'Reflect on the closed plan without attributing a trade or result.' : 'Work through the next decisions and reviews from your MT5 trade record.'}</p></div>{!target && <div className="review-queue-count" role="status">{queueDescription}</div>}</div>
+    {!postTradeMode && <div className="page-heading"><div><h1>{pageTitle}</h1><p>{target ? target.kind === 'trade' ? 'Review what happened using the recorded execution and your own observations.' : 'Reflect on the closed plan without attributing a trade or result.' : 'Work through the next decisions and reviews from your trade records.'}</p></div>{!target && <div className="review-queue-count" role="status">{queueDescription}</div>}</div>}
 
     {error && <p className="review-feedback review-feedback-error" role="alert">{error}</p>}
     {message && <p className="review-feedback" role="status">{message}</p>}
 
-    {!target && <ReviewQueue items={reviewQueue} loading={!data.queue && authenticated} authenticated={authenticated} onOpen={openItem} actionTarget={actionTarget} setActionTarget={setActionTarget} actionKind={actionKind} setActionKind={setActionKind} actionReason={actionReason} setActionReason={setActionReason} snoozeDays={snoozeDays} setSnoozeDays={setSnoozeDays} onSubmitAction={submitQueueAction} onComplete={(item) => { void actOnItem(item, 'complete') }} busy={busy}/>}
+    {!target && <PostTradeReviewWorkspace authenticated={authenticated} accountId={accountId} mode={postTradeMode} onModeChange={setPostTradeMode} onOpenTrade={(id) => { setPostTradeMode(null); setTarget({ kind: 'trade', printId: id }) }}/>}
+
+    {!target && !postTradeMode && <ReviewQueue items={reviewQueue} loading={!data.queue && authenticated} authenticated={authenticated} onOpen={openItem} actionTarget={actionTarget} setActionTarget={setActionTarget} actionKind={actionKind} setActionKind={setActionKind} actionReason={actionReason} setActionReason={setActionReason} snoozeDays={snoozeDays} setSnoozeDays={setSnoozeDays} onSubmitAction={submitQueueAction} onComplete={(item) => { void actOnItem(item, 'complete') }} busy={busy}/>}
 
     {target?.kind === 'trade' && <TradeReview workspace={workspace} loading={!workspace && authenticated} selectedCandidate={selectedCandidate} setSelectedCandidate={setSelectedCandidate} selectedCandidateDetail={selectedCandidateDetail} decisionReason={decisionReason} setDecisionReason={setDecisionReason} review={tradeReview} setReview={setTradeReview} busy={busy} onLink={() => {
       if (!workspace || !selectedCandidateDetail) return
@@ -185,7 +189,7 @@ function TradeReview({ workspace, loading, selectedCandidate, setSelectedCandida
   const isLinked = !!workspace.linkedPlan
   const linked = workspace.linkedPlan
   return <div className="review-workspace">
-    <div className="review-record-heading"><div><h2>{trade.pair} <span className={trade.side === 'Long' ? 'review-long' : 'review-short'}>{trade.side === 'Long' ? 'Buy' : 'Sell'}</span></h2><p>MT5 import · {workspace.account.name} · Entry {utcDate(trade.date, trade.entryTime)} · Exit {utcDate(trade.exitDate ?? trade.date, trade.exitTime)}</p></div><span className="review-record-tag">Real execution</span></div>
+    <div className="review-record-heading"><div><h2>{trade.pair} <span className={trade.side === 'Long' ? 'review-long' : 'review-short'}>{trade.side === 'Long' ? 'Buy' : 'Sell'}</span></h2><p>{workspace.print.origin === 'mt5' ? 'MT5 import' : 'User-confirmed screenshot trade'} · {workspace.account.name} · Entry {utcDate(trade.date, trade.entryTime)} · Exit {utcDate(trade.exitDate ?? trade.date, trade.exitTime)}</p></div><span className="review-record-tag">Confirmed execution</span></div>
 
     <div className="review-compare">
       <section className="review-column review-plan-column" aria-labelledby="review-plan-heading">
@@ -209,7 +213,7 @@ function TradeReview({ workspace, loading, selectedCandidate, setSelectedCandida
       </section>
 
       <section className="review-column review-execution-column" aria-labelledby="review-execution-heading">
-        <div className="review-column-heading"><h2 id="review-execution-heading">Execution</h2><p>Broker-imported facts and recorded costs.</p></div>
+        <div className="review-column-heading"><h2 id="review-execution-heading">Execution</h2><p>{workspace.print.origin === 'mt5' ? 'Broker-imported facts and recorded costs.' : 'Values confirmed by you from the screenshot.'}</p></div>
         <dl className="review-execution-facts"><div><dt>Position</dt><dd>{trade.side} · {trade.lots} lots</dd></div><div><dt>Entry price</dt><dd>{trade.entry}</dd></div><div><dt>Exit price</dt><dd>{trade.exit}</dd></div><div><dt>Gross P&amp;L</dt><dd>{money(pnl.grossPnl)}</dd></div><div><dt>Commission</dt><dd>{money(trade.commission)}</dd></div><div><dt>Swap</dt><dd>{money(trade.swap)}</dd></div><div className="review-net-pnl"><dt>Net P&amp;L</dt><dd>{money(pnl.netPnl)}</dd></div></dl>
         <div className="review-fill-list"><h3>Recorded fills</h3>{trade.executions.length ? <div className="review-fill-table"><div className="review-fill-row review-fill-head"><span>Action</span><span>UTC time</span><span>Price</span><span>Lots</span></div>{trade.executions.map((execution, index) => <div className="review-fill-row" key={`${execution.date ?? trade.date}-${execution.time}-${index}`}><span>{execution.action}</span><span>{execution.date ?? trade.date} {execution.time}</span><span>{execution.price}</span><span>{execution.lots}</span></div>)}</div> : <p>No individual fills were stored for this position.</p>}</div>
       </section>

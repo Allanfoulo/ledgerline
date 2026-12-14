@@ -14,7 +14,7 @@ export type Trade = {
   manualPosition?: boolean
   source?: 'sample' | 'real'
   historicalAligned?: boolean
-  printStatus?: 'pending_chart' | 'pending_capture' | 'captured' | 'needs_data' | 'failed'
+  printStatus?: 'pending_chart' | 'pending_capture' | 'captured' | 'needs_data' | 'failed' | 'user_uploaded'
   executionSource?: 'recorded' | 'derived'
   id: string
   date: string

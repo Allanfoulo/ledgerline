@@ -10,7 +10,7 @@ type ReviewVersion = { id: string; version: number; content: PrintReviewContent;
 type ReviewRecord = { id: string; targetKind: 'trade_print' | 'no_trade_plan'; status: 'draft' | 'complete'; revision: number; versions: ReviewVersion[] }
 
 export type TradeReviewWorkspace = {
-  print: { id: string; accountId: string; origin: 'mt5'; status: 'pending_chart' | 'pending_capture' | 'captured' | 'needs_data' | 'failed'; timePrecision: 'minute'; createdAt: number; sourceRetrievedAt?: number; capturedAt?: number; coverage?: 'complete' | 'partial' }
+  print: { id: string; accountId: string; origin: 'mt5' | 'screenshot'; status: 'pending_chart' | 'pending_capture' | 'captured' | 'needs_data' | 'failed' | 'user_uploaded'; timePrecision: 'minute'; createdAt: number; sourceRetrievedAt?: number; capturedAt?: number; coverage?: 'complete' | 'partial' }
   account: { id: string; name: string }
   trade: { id: string; date: string; exitDate?: string; pair: 'EUR/USD' | 'GBP/USD' | 'AUD/USD' | 'XAU/USD'; side: 'Long' | 'Short'; lots: number; entry: number; exit: number; entryTime: string; exitTime: string; commission: number; swap: number; setup: string; brokerSymbol?: string; executions: Array<{ date?: string; time: string; action: 'Buy' | 'Sell'; price: number; lots: number }> }
   decision: { id: string; version: number; decision: 'linked' | 'no_pretrade_plan' | 'unlinked'; planId?: string; planVersionId?: string; reason?: string; createdAt: number } | null

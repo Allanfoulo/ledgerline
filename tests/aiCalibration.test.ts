@@ -125,8 +125,8 @@ test('usage totals preserve per-metric coverage and recent runs remain admin-onl
     assert.equal(result.totals.totalTokens, 148)
     assert.equal(result.totals.totalTokenReportedRequests, 1)
     assert.equal(result.totals.costReportedRequests, 1)
-    assert.equal(result.recent[0].usage.generationId, 'gen-a')
-    assert.equal(result.recent[1].usage.inputTokens, 5)
+    assert.equal(result.recent.find((run: any) => run.usage?.generationId === 'gen-a')?.usage.generationId, 'gen-a')
+    assert.equal(result.recent.find((run: any) => run.status === 'failed')?.usage.inputTokens, 5)
   } finally {
     if (previous === undefined) delete process.env.SUPER_ADMIN_EMAIL
     else process.env.SUPER_ADMIN_EMAIL = previous

@@ -1,6 +1,6 @@
 # Post-trade Review with Execution Evidence
 
-**Status:** The user approved the two-route design on 2026-12-07. Screenshot-only submissions remain unconfirmed drafts until the user confirms the trade details. This written specification is awaiting user review; implementation has not started.
+**Status:** Approved on 2026-12-07 and implemented on `feature/post-trade-review`. Matching schema and functions were synced to the authorized Convex development deployment `allanfoulo:rea:dev/allanfoulo` (`kindred-fly-71`) on 2026-12-14. Production was not targeted. The authenticated synthetic screenshot-only flow was exercised with GPT-5.6 Luna/OpenRouter and left as an unconfirmed draft. The MT5 route had no closed Prints in the selected Test account, so its attachment path remains unverified against a real imported trade.
 
 ## Goal
 
@@ -76,7 +76,7 @@ Provide explicit loading, empty, upload, analysis, retryable error, needs-confir
 3. Extend chart-analysis provider prompts and validation with execution-marker and selected-strategy observations while retaining strict parsing and uncertainty.
 4. Extend the Review workspace with the two intake routes and separate source/AI/user layers, reusing current Trade Print and M4 review components.
 5. Build on the separate `feature/trade-entry-flow` work, which adds the manual open-position lifecycle and scale-in-before-scale-out rules used by screenshot-only confirmation.
-6. Verify app type/build output and inspect the desktop and phone review flow. Do not run automated tests unless separately requested. Do not sync Convex, deploy, merge, or publish without a separate user request.
+6. Verification on 2026-12-14: 76 configured Node tests passed; app, Node/Vite configuration, and Convex TypeScript no-emit checks passed; Vite production bundling passed to a temporary output directory. An authenticated browser walkthrough exercised the review queue, screenshot-only draft upload, strategy-free OpenRouter analysis, and the MT5 route's empty state. The screenshot-only draft stayed unconfirmed and the journal trade count did not change. Deployment status above describes the development target only; production was not changed.
 
 ## References
 

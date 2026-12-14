@@ -29,7 +29,7 @@ async function ownedPrint(ctx: Ctx, printId: PrintId, owner: string) {
   const print = await ctx.db.get(printId)
   const trade = print ? await ctx.db.get(print.tradeId) : null
   const account = print ? await ctx.db.get(print.accountId) : null
-  if (!print || !trade || !account || print.origin !== 'mt5' || trade.state === 'open' || trade.exit === undefined || !trade.exitTime || trade.accountId !== print.accountId || !belongsTo(print.owner, owner) || !belongsTo(trade.owner, owner) || !belongsTo(account.owner, owner)) throw new Error('Trade Print not found')
+  if (!print || !trade || !account || (print.origin !== 'mt5' && print.origin !== 'screenshot') || trade.state === 'open' || trade.exit === undefined || !trade.exitTime || trade.accountId !== print.accountId || !belongsTo(print.owner, owner) || !belongsTo(trade.owner, owner) || !belongsTo(account.owner, owner)) throw new Error('Trade Print not found')
   return { print, trade: trade as ClosedTradeDoc, account }
 }
 
@@ -166,7 +166,7 @@ async function buildQueueItems(ctx: Ctx, owner: string, selectedAccountId?: Acco
       ctx.db.query('printReviews').withIndex('by_owner_account', (q) => q.eq('owner', account.owner).eq('accountId', account._id)).collect() as Promise<PrintReviewDoc[]>,
       ctx.db.query('reviewQueueActionStates').withIndex('by_owner_account', (q) => q.eq('owner', account.owner).eq('accountId', account._id)).collect() as Promise<QueueActionDoc[]>,
     ])
-    const safePrints = prints.filter((row) => row.origin === 'mt5' && belongsTo(row.owner, owner))
+    const safePrints = prints.filter((row) => (row.origin === 'mt5' || row.origin === 'screenshot') && belongsTo(row.owner, owner))
     const safeDecisions = decisions.filter((row) => belongsTo(row.owner, owner))
     const safeReviews = reviews.filter((row) => belongsTo(row.owner, owner))
     const safeActions = actions.filter((row) => belongsTo(row.owner, owner))
@@ -192,7 +192,7 @@ async function buildQueueItems(ctx: Ctx, owner: string, selectedAccountId?: Acco
         allItems.push({ itemKey: `link:${printKey}`, issueFingerprint: candidateFingerprint, kind: 'link_decision', priority: 1, occurredAt: print.createdAt, targetId: printKey, accountId: String(account._id), accountName: account.name, title: `${trade.pair} · ${trade.side === 'Long' ? 'Buy' : 'Sell'}`, rationale: `${ranked.length} committed plan version${ranked.length === 1 ? '' : 's'} may match. Confirm a link or record no pre-trade plan.`, printId: printKey, tradeId: String(trade._id), candidateCount: ranked.length })
       }
       if (!review || review.status !== 'complete') {
-        allItems.push({ itemKey: `review:print:${printKey}`, issueFingerprint: String(review?.revision ?? 0), kind: 'print_review', priority: 2, occurredAt: print.createdAt, targetId: printKey, accountId: String(account._id), accountName: account.name, title: `${trade.pair} · ${trade.side === 'Long' ? 'Buy' : 'Sell'}`, rationale: decision?.decision === 'no_pretrade_plan' ? 'Retrospective review is unfinished.' : decision?.decision === 'linked' ? 'Plan-versus-execution review is unfinished.' : 'Review this imported trade and record your observations.', printId: printKey, tradeId: String(trade._id) })
+        allItems.push({ itemKey: `review:print:${printKey}`, issueFingerprint: String(review?.revision ?? 0), kind: 'print_review', priority: 2, occurredAt: print.createdAt, targetId: printKey, accountId: String(account._id), accountName: account.name, title: `${trade.pair} · ${trade.side === 'Long' ? 'Buy' : 'Sell'}`, rationale: decision?.decision === 'no_pretrade_plan' ? 'Retrospective review is unfinished.' : decision?.decision === 'linked' ? 'Plan-versus-execution review is unfinished.' : print.origin === 'mt5' ? 'Review this MT5-imported trade and record your observations.' : 'Review this user-confirmed screenshot trade and record your observations.', printId: printKey, tradeId: String(trade._id) })
       }
       if (review?.status === 'complete' && reviewVersion?.content.kind === 'trade' && [reviewVersion.content.entryAdherence, reviewVersion.content.exitAdherence, reviewVersion.content.riskAdherence].includes('deviated')) {
         allItems.push({ itemKey: `deviation:${String(review._id)}`, issueFingerprint: String(reviewVersion._id), kind: 'deviation_follow_up', priority: 3, occurredAt: reviewVersion.createdAt, targetId: String(review._id), accountId: String(account._id), accountName: account.name, title: `${trade.pair} rule deviation`, rationale: 'You reported a deviation. Acknowledge it or add a reason to revisit it.', printId: printKey, tradeId: String(trade._id) })
@@ -203,7 +203,7 @@ async function buildQueueItems(ctx: Ctx, owner: string, selectedAccountId?: Acco
       const entryAt = Date.parse(`${trade.date}T${trade.entryTime}:00.000Z`)
       if (Number.isFinite(entryAt) && entryAt >= previousWeekStart && entryAt < previousWeekEnd) {
         const weekKey = `${String(account._id)}:${previousWeek}`
-        allItems.push({ itemKey: `weekly:${weekKey}`, issueFingerprint: previousWeek, kind: 'weekly_review', priority: 6, occurredAt: previousWeekEnd, targetId: weekKey, accountId: String(account._id), accountName: account.name, title: `Review week of ${previousWeek}`, rationale: 'Look back on the MT5 trades from the previous UTC week.', weekStart: previousWeek })
+        allItems.push({ itemKey: `weekly:${weekKey}`, issueFingerprint: previousWeek, kind: 'weekly_review', priority: 6, occurredAt: previousWeekEnd, targetId: weekKey, accountId: String(account._id), accountName: account.name, title: `Review week of ${previousWeek}`, rationale: 'Look back on the real trades from the previous UTC week.', weekStart: previousWeek })
       }
     }
     for (const plan of plans.filter((row) => row.status === 'draft' && row.accountId === account._id)) {

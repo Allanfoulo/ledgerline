@@ -22,6 +22,8 @@ import type * as notes from "../notes.js";
 import type * as passwordRecovery from "../passwordRecovery.js";
 import type * as planImages from "../planImages.js";
 import type * as planValidators from "../planValidators.js";
+import type * as postTradeReviews from "../postTradeReviews.js";
+import type * as postTradeValidators from "../postTradeValidators.js";
 import type * as printReviews from "../printReviews.js";
 import type * as prints from "../prints.js";
 import type * as providerKeys from "../providerKeys.js";
@@ -51,6 +53,8 @@ declare const fullApi: ApiFromModules<{
   passwordRecovery: typeof passwordRecovery;
   planImages: typeof planImages;
   planValidators: typeof planValidators;
+  postTradeReviews: typeof postTradeReviews;
+  postTradeValidators: typeof postTradeValidators;
   printReviews: typeof printReviews;
   prints: typeof prints;
   providerKeys: typeof providerKeys;
