@@ -6,6 +6,11 @@ import { forexPnl } from './domain/trade'
 import TradePrintArtifact from './TradePrintArtifact'
 import { PlanVersionEvidence } from './PlanImages'
 import PostTradeReviewWorkspace, { type PostTradeMode } from './PostTradeReviewWorkspace'
+import BlindReplayDrillView from './BlindReplayDrill'
+import { useConvexBlindReplayDrills } from './adapters/useConvexBlindReplayDrills'
+import type { BlindReplaySummary } from './adapters/useConvexBlindReplayDrills'
+import type { BlindReplayThesis } from './domain/blindReplayDrill'
+import { blindReplayDrillsEnabled } from './config/features'
 
 type Target = { kind: 'trade'; printId: string } | { kind: 'no_trade'; planId: string }
 
@@ -51,9 +56,13 @@ function initialNoTradeReview(workspace?: NoTradeReviewWorkspace): NoTradeReview
 export default function PrintReviewHub({ authenticated, accountId, initialPlanId, onOpenPlans }: { authenticated: boolean; accountId: string | undefined; initialPlanId?: string; onOpenPlans: (planId: string, accountId?: string) => void }) {
   const [target, setTarget] = useState<Target | null>(null)
   const [postTradeMode, setPostTradeMode] = useState<PostTradeMode>(null)
-  const printId = target?.kind === 'trade' ? target.printId : null
+  const [practiceDrillId, setPracticeDrillId] = useState<string | null>(null)
+  const [practiceBusy, setPracticeBusy] = useState(false)
+  const [practiceError, setPracticeError] = useState('')
+  const printId = target?.kind === 'trade' && !practiceDrillId ? target.printId : null
   const planId = target?.kind === 'no_trade' ? target.planId : null
   const data = useConvexPrintReviews(authenticated, accountId, printId, planId)
+  const practice = useConvexBlindReplayDrills(authenticated, blindReplayDrillsEnabled ? printId : null, blindReplayDrillsEnabled ? practiceDrillId : null)
   const [selectedCandidate, setSelectedCandidate] = useState('')
   const [decisionReason, setDecisionReason] = useState('')
   const [tradeReview, setTradeReview] = useState<TradePrintReviewContent>(blankTradeReview)
@@ -123,11 +132,35 @@ export default function PrintReviewHub({ authenticated, accountId, initialPlanId
 
   const pageTitle = target?.kind === 'trade' ? 'Print Review' : target?.kind === 'no_trade' ? 'No-trade review' : 'Review Queue'
 
+  async function runPractice(action: () => Promise<unknown>) {
+    setPracticeBusy(true)
+    setPracticeError('')
+    try { await action() }
+    catch (reason) { setPracticeError(reason instanceof Error ? reason.message : 'The practice action could not be saved. Check your connection and try again.') }
+    finally { setPracticeBusy(false) }
+  }
+
+  async function startPractice(reviewVersionId: string, expectedReviewRevision: number) {
+    if (!target || target.kind !== 'trade') return
+    setPracticeBusy(true)
+    setPracticeError('')
+    try {
+      const id = await practice.start({ printId: target.printId, reviewVersionId, expectedReviewRevision })
+      setPracticeDrillId(String(id))
+    } catch (reason) { setPracticeError(reason instanceof Error ? reason.message : 'The practice drill could not be started. Check the Print data and try again.') }
+    finally { setPracticeBusy(false) }
+  }
+
+  if (practiceDrillId) return <div className="page-content print-review-page">
+    <BlindReplayDrillView drill={practice.drill} loading={authenticated && !practice.drill} busy={practiceBusy} error={practiceError} onBack={() => { setPracticeDrillId(null); setPracticeError('') }} onCommitThesis={(thesis: BlindReplayThesis) => runPractice(() => practice.commitThesis({ drillId: practiceDrillId, expectedRevision: practice.drill?.revision ?? 0, thesis }))} onStep={() => runPractice(() => practice.step({ drillId: practiceDrillId, expectedRevision: practice.drill?.revision ?? 0 }))} onEnter={(side, lots) => runPractice(() => practice.enter({ drillId: practiceDrillId, expectedRevision: practice.drill?.revision ?? 0, side, lots }))} onExit={(positionId, lots, commission) => runPractice(() => practice.exit({ drillId: practiceDrillId, expectedRevision: practice.drill?.revision ?? 0, positionId, lots, commission }))} onFinish={(reflection) => runPractice(() => practice.finish({ drillId: practiceDrillId, expectedRevision: practice.drill?.revision ?? 0, reflection }))}/>
+  </div>
+
   return <div className="page-content print-review-page">
     {target && <button className="back-button" type="button" onClick={() => { setTarget(null); setError(''); setMessage('') }}>Back to Review Queue</button>}
     {!postTradeMode && <div className="page-heading"><div><h1>{pageTitle}</h1><p>{target ? target.kind === 'trade' ? 'Review what happened using the recorded execution and your own observations.' : 'Reflect on the closed plan without attributing a trade or result.' : 'Work through the next decisions and reviews from your trade records.'}</p></div>{!target && <div className="review-queue-count" role="status">{queueDescription}</div>}</div>}
 
     {error && <p className="review-feedback review-feedback-error" role="alert">{error}</p>}
+    {practiceError && <p className="review-feedback review-feedback-error" role="alert">{practiceError}</p>}
     {message && <p className="review-feedback" role="status">{message}</p>}
 
     {!target && <PostTradeReviewWorkspace authenticated={authenticated} accountId={accountId} mode={postTradeMode} onModeChange={setPostTradeMode} onOpenTrade={(id) => { setPostTradeMode(null); setTarget({ kind: 'trade', printId: id }) }}/>}
@@ -136,7 +169,7 @@ export default function PrintReviewHub({ authenticated, accountId, initialPlanId
 
     {!target && !postTradeMode && <ReviewQueue items={reviewQueue} loading={!data.queue && authenticated} authenticated={authenticated} onOpen={openItem} actionTarget={actionTarget} setActionTarget={setActionTarget} actionKind={actionKind} setActionKind={setActionKind} actionReason={actionReason} setActionReason={setActionReason} snoozeDays={snoozeDays} setSnoozeDays={setSnoozeDays} onSubmitAction={submitQueueAction} onComplete={(item) => { void actOnItem(item, 'complete') }} busy={busy}/>}
 
-    {target?.kind === 'trade' && <TradeReview workspace={workspace} loading={!workspace && authenticated} selectedCandidate={selectedCandidate} setSelectedCandidate={setSelectedCandidate} selectedCandidateDetail={selectedCandidateDetail} decisionReason={decisionReason} setDecisionReason={setDecisionReason} review={tradeReview} setReview={setTradeReview} busy={busy} onLink={() => {
+    {target?.kind === 'trade' && <TradeReview workspace={workspace} loading={!workspace && authenticated} selectedCandidate={selectedCandidate} setSelectedCandidate={setSelectedCandidate} selectedCandidateDetail={selectedCandidateDetail} decisionReason={decisionReason} setDecisionReason={setDecisionReason} review={tradeReview} setReview={setTradeReview} busy={busy} practiceEnabled={blindReplayDrillsEnabled} practiceDrills={practice.summaries ?? []} practiceLoading={blindReplayDrillsEnabled && !!workspace && !practice.summaries} practiceBusy={practiceBusy} onStartPractice={startPractice} onOpenPractice={(id) => { setPracticeError(''); setPracticeDrillId(id) }} onLink={() => {
       if (!workspace || !selectedCandidateDetail) return
       void run(() => data.linkPlan({ printId: workspace.print.id, planId: selectedCandidateDetail.planId, planVersionId: selectedCandidateDetail.versionId, reason: workspace.decision ? decisionReason : undefined }), `Linked ${selectedCandidateDetail.planTitle} version ${selectedCandidateDetail.version}.`)
     }} onNoPlan={() => {
@@ -194,8 +227,8 @@ function ReviewQueue({ items, loading, authenticated, onOpen, actionTarget, setA
   </section>
 }
 
-function TradeReview({ workspace, loading, selectedCandidate, setSelectedCandidate, selectedCandidateDetail, decisionReason, setDecisionReason, review, setReview, busy, onLink, onNoPlan, onUnlink, onSave }: {
-  workspace?: TradeReviewWorkspace; loading: boolean; selectedCandidate: string; setSelectedCandidate: (value: string) => void; selectedCandidateDetail?: TradeReviewWorkspace['candidates'][number]; decisionReason: string; setDecisionReason: (value: string) => void; review: TradePrintReviewContent; setReview: (value: TradePrintReviewContent) => void; busy: boolean; onLink: () => void; onNoPlan: () => void; onUnlink: () => void; onSave: (action: 'save' | 'complete') => void
+function TradeReview({ workspace, loading, selectedCandidate, setSelectedCandidate, selectedCandidateDetail, decisionReason, setDecisionReason, review, setReview, busy, practiceEnabled, practiceDrills, practiceLoading, practiceBusy, onStartPractice, onOpenPractice, onLink, onNoPlan, onUnlink, onSave }: {
+  workspace?: TradeReviewWorkspace; loading: boolean; selectedCandidate: string; setSelectedCandidate: (value: string) => void; selectedCandidateDetail?: TradeReviewWorkspace['candidates'][number]; decisionReason: string; setDecisionReason: (value: string) => void; review: TradePrintReviewContent; setReview: (value: TradePrintReviewContent) => void; busy: boolean; practiceEnabled: boolean; practiceDrills: BlindReplaySummary[]; practiceLoading: boolean; practiceBusy: boolean; onStartPractice: (reviewVersionId: string, expectedReviewRevision: number) => void; onOpenPractice: (drillId: string) => void; onLink: () => void; onNoPlan: () => void; onUnlink: () => void; onSave: (action: 'save' | 'complete') => void
 }) {
   if (loading || !workspace) return <section className="panel review-empty" role="status">Loading the Trade Print and its review history…</section>
   const trade = workspace.trade
@@ -203,8 +236,14 @@ function TradeReview({ workspace, loading, selectedCandidate, setSelectedCandida
   const previousDecision = !!workspace.decision
   const isLinked = !!workspace.linkedPlan
   const linked = workspace.linkedPlan
+  const latestReviewVersion = workspace.review?.versions.at(-1)
+  const latestReviewComplete = workspace.review?.status === 'complete' && latestReviewVersion?.status === 'complete'
+  const practiceSupported = workspace.print.origin === 'mt5' && workspace.print.coverage === 'complete'
+  const practiceBlockedReason = !practiceSupported ? workspace.print.origin !== 'mt5' ? 'Blind replay needs an MT5 Trade Print.' : 'This Print does not have complete server-held MT5 candle data.' : !latestReviewComplete ? 'Complete the latest Trade Print review before starting a blind replay.' : ''
   return <div className="review-workspace">
     <div className="review-record-heading"><div><h2>{trade.pair} <span className={trade.side === 'Long' ? 'review-long' : 'review-short'}>{trade.side === 'Long' ? 'Buy' : 'Sell'}</span></h2><p>{workspace.print.origin === 'mt5' ? 'MT5 import' : 'User-confirmed screenshot trade'} · {workspace.account.name} · Entry {utcDate(trade.date, trade.entryTime)} · Exit {utcDate(trade.exitDate ?? trade.date, trade.exitTime)}</p></div><span className="review-record-tag">Confirmed execution</span></div>
+
+    {practiceEnabled && <section className="blind-replay-launch" aria-labelledby="blind-replay-launch-title"><div className="blind-replay-launch-main"><div><h2 id="blind-replay-launch-title">Practise this mistake</h2><p>Replay this Print from a fixed cutoff. Your thesis, practice fills, and reflection stay separate from journal trades and backtests.</p></div><button className="button button-primary" type="button" disabled={!latestReviewComplete || !practiceSupported || practiceBusy} onClick={() => latestReviewVersion && onStartPractice(latestReviewVersion.id, workspace.review?.revision ?? 0)}>{practiceBusy ? 'Preparing drill…' : 'Start blind replay'}</button></div>{practiceBlockedReason && <p className="blind-replay-launch-note">{practiceBlockedReason}</p>}{latestReviewComplete && practiceSupported && <p className="blind-replay-launch-note">This drill reveals candles only through its current server cursor. Print evidence shown in this review may already reveal the recorded outcome.</p>}{(practiceLoading || practiceDrills.length > 0) && <div className="blind-replay-history"><div><strong>Practice history</strong><span>{practiceLoading ? 'Loading saved drills…' : `${practiceDrills.length} saved ${practiceDrills.length === 1 ? 'drill' : 'drills'}`}</span></div>{practiceDrills.map((drill) => <article key={drill.id}><span className={`blind-replay-history-status is-${drill.status}`}>{drill.status === 'completed' ? 'Complete' : drill.status === 'active' ? 'In progress' : 'Thesis needed'}</span><span>Review v{drill.reviewVersion}{drill.planVersion ? ` · Plan v${drill.planVersion}` : ''}{drill.strategyVersion ? ` · Strategy v${drill.strategyVersion}` : ''}</span>{drill.simulatedNetPnl !== undefined && <strong className={drill.simulatedNetPnl > 0 ? 'is-positive' : drill.simulatedNetPnl < 0 ? 'is-negative' : ''}>{money(drill.simulatedNetPnl)}</strong>}<button className="button button-quiet" type="button" onClick={() => onOpenPractice(drill.id)}>{drill.status === 'completed' ? 'View comparison' : 'Resume drill'}</button></article>)}</div>}</section>}
 
     <div className="review-compare">
       <section className="review-column review-plan-column" aria-labelledby="review-plan-heading">
