@@ -6,7 +6,7 @@ import BacktestPositions, { type ReplayPosition } from './BacktestPositions'
 import { forexPnl, supportedPairs } from './domain/trade'
 import type { Pair, TradeInput } from './domain/trade'
 import { formatSignedMoney } from './lib/analytics'
-import { MAX_ARCHIVE_CANDLES, MAX_ARCHIVE_DRAWINGS, MAX_DRAWING_SNAPSHOT_BYTES, DRAWING_LIBRARY_VERSION, validateBacktestArchive, type ArchivedChartInterval } from './domain/backtestArchive'
+import { MAX_ARCHIVE_CANDLES, MAX_ARCHIVE_DRAWINGS, MAX_DRAWING_SNAPSHOT_BYTES, DRAWING_LIBRARY_VERSION, candleSnapshotRevision, validateBacktestArchive, type ArchivedChartInterval } from './domain/backtestArchive'
 import { useConvexBacktestArchive } from './adapters/useConvexBacktests'
 import { useQuery } from 'convex/react'
 import { api } from '../convex/_generated/api'
@@ -94,7 +94,8 @@ export default function BacktestEnhanced() {
   }
 
   async function saveSession() {
-    const chartArchive = drawingCount > 0 ? { interval, candles: candles.slice(0, index + 1), drawingsJson: drawingSnapshot, drawingCount, libraryVersion: DRAWING_LIBRARY_VERSION, candleSourceRevision: sessionKey, anchorSemantics: 'utc-time-price' as const, ...(selectedPlanVersionId ? { planVersionId: selectedPlanVersionId } : {}) } : undefined
+    const archivedCandles = candles.slice(0, index + 1)
+    const chartArchive = drawingCount > 0 ? { interval, candles: archivedCandles, drawingsJson: drawingSnapshot, drawingCount, libraryVersion: DRAWING_LIBRARY_VERSION, candleSource: 'twelve-data' as const, candleSourceRevision: candleSnapshotRevision(archivedCandles), anchorSemantics: 'utc-time-price' as const, ...(selectedPlanVersionId ? { planVersionId: selectedPlanVersionId } : {}) } : undefined
     if (chartArchive) {
       const errors = validateBacktestArchive(chartArchive, { date, pair, startTime, endTime }, trades)
       if (errors.length) { setError(errors[0]); return }
@@ -171,7 +172,7 @@ export default function BacktestEnhanced() {
         <summary>{session.date} · {session.pair} · {session.startTime}–{session.endTime} UTC · {session.trades.length} trades · {formatSignedMoney(session.trades.reduce((sum, trade) => sum + forexPnl(trade).netPnl, 0))}</summary>
         {session.trades.length > 0 && <div className="table-scroll"><table className="trade-table"><thead><tr><th>Side</th><th>Lots</th><th>Entry</th><th>Exit</th><th>Net P&amp;L</th></tr></thead><tbody>{session.trades.map((trade, tradeIndex) => <tr key={tradeIndex}><td>{trade.side}</td><td>{trade.lots}</td><td>{trade.entry.toFixed(5)} · {trade.entryTime}</td><td>{trade.exit.toFixed(5)} · {trade.exitTime}</td><td>{formatSignedMoney(forexPnl(trade).netPnl)}</td></tr>)}</tbody></table></div>}
         {session.hasChartArchive && <button type="button" className="button button-quiet saved-chart-toggle" aria-expanded={archiveSessionId === session.id} onClick={() => setArchiveSessionId(archiveSessionId === session.id ? null : session.id)}>{archiveSessionId === session.id ? 'Hide saved chart' : 'View saved chart'}</button>}
-        {archiveSessionId === session.id && <section className="saved-replay-archive"><h3>Saved chart archive</h3><p>Read-only replay snapshot. Its annotations are pinned to the candle data saved with it.</p>{archive?.planVersionId && archive.planTitle && <p>Linked plan snapshot: <strong>{archive.planTitle} · v{archive.planVersion}</strong>. The saved annotations do not change the committed plan.</p>}{!archive ? <p role="status">Loading saved chart…</p> : archive.sessionId !== session.id ? <p role="status">This chart archive is unavailable.</p> : <BacktestChart candles={archive.candles} index={archive.candles.length - 1} pair={archive.pair} interval={archive.interval} date={archive.date} positions={[]} trades={session.trades} canEnter={false} onBuy={() => false} onSell={() => false} onPause={() => {}} readOnly savedDrawingSnapshot={archive.drawingsJson} savedDrawingLibraryVersion={archive.libraryVersion} savedDrawingAnchorSemantics={archive.anchorSemantics} children={null}/>}</section>}
+        {archiveSessionId === session.id && <section className="saved-replay-archive"><h3>Saved chart archive</h3><p>Read-only Twelve Data candle snapshot. Saved annotations are pinned to its candle fingerprint and locked against edits.</p>{archive?.planVersionId && archive.planTitle && <p>Linked plan snapshot: <strong>{archive.planTitle} · v{archive.planVersion}</strong>. The saved annotations do not change the committed plan.</p>}{!archive ? <p role="status">Loading saved chart…</p> : archive.sessionId !== session.id ? <p role="status">This chart archive is unavailable.</p> : <BacktestChart candles={archive.candles} index={archive.candles.length - 1} pair={archive.pair} interval={archive.interval} date={archive.date} positions={[]} trades={session.trades} canEnter={false} onBuy={() => false} onSell={() => false} onPause={() => {}} readOnly savedDrawingSnapshot={archive.drawingsJson} savedDrawingCount={archive.drawingCount} savedDrawingLibraryVersion={archive.libraryVersion} savedDrawingAnchorSemantics={archive.anchorSemantics} savedCandleSource={archive.candleSource} savedCandleSourceRevision={archive.candleSourceRevision} children={null}/>}</section>}
       </details>) : <p>No saved backtests for this account yet.</p> : <p>Select an account to see saved sessions.</p>}
     </section>
   </div>

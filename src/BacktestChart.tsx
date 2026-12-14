@@ -5,13 +5,13 @@ import type { IChartApi, ISeriesApi, ISeriesMarkersPluginApi, SeriesMarker, UTCT
 import { DrawingManager } from 'lightweight-charts-drawing'
 import type { DrawingKind } from 'lightweight-charts-drawing'
 import { replayCandles } from './domain/backtest'
-import { DRAWING_LIBRARY_VERSION } from './domain/backtestArchive'
+import { DRAWING_LIBRARY_VERSION, candleSnapshotRevision } from './domain/backtestArchive'
 import type { OpenPosition } from './domain/backtest'
 import type { TradeInput } from './domain/trade'
 
 type Candle = { time: string; open: number; high: number; low: number; close: number }
 
-export default function BacktestChart({ candles, index, pair, interval, date, positions, trades, canEnter, onBuy, onSell, onPause, children, readOnly = false, savedDrawingSnapshot, savedDrawingLibraryVersion, savedDrawingAnchorSemantics, onDrawingsChange }: { candles: Candle[]; index: number; pair: string; interval: number; date: string; positions: OpenPosition[]; trades: TradeInput[]; canEnter: boolean; onBuy: () => boolean; onSell: () => boolean; onPause: () => void; children: ReactNode; readOnly?: boolean; savedDrawingSnapshot?: string; savedDrawingLibraryVersion?: string; savedDrawingAnchorSemantics?: string; onDrawingsChange?: (json: string, count: number) => void }) {
+export default function BacktestChart({ candles, index, pair, interval, date, positions, trades, canEnter, onBuy, onSell, onPause, children, readOnly = false, savedDrawingSnapshot, savedDrawingCount, savedDrawingLibraryVersion, savedDrawingAnchorSemantics, savedCandleSource, savedCandleSourceRevision, onDrawingsChange }: { candles: Candle[]; index: number; pair: string; interval: number; date: string; positions: OpenPosition[]; trades: TradeInput[]; canEnter: boolean; onBuy: () => boolean; onSell: () => boolean; onPause: () => void; children: ReactNode; readOnly?: boolean; savedDrawingSnapshot?: string; savedDrawingCount?: number; savedDrawingLibraryVersion?: string; savedDrawingAnchorSemantics?: string; savedCandleSource?: string; savedCandleSourceRevision?: string; onDrawingsChange?: (json: string, count: number) => void }) {
   const shell = useRef<HTMLDivElement>(null)
   const container = useRef<HTMLDivElement>(null)
   const chart = useRef<IChartApi | null>(null)
@@ -99,14 +99,26 @@ export default function BacktestChart({ candles, index, pair, interval, date, po
       setArchiveError('These annotations use a different drawing format and were left untouched.')
       return
     }
+    if (savedCandleSource !== 'twelve-data' || savedCandleSourceRevision !== candleSnapshotRevision(candles)) {
+      setArchiveError('The saved candle snapshot could not be verified. Annotations were not loaded.')
+      return
+    }
     try {
-      drawings.current.importJSON(savedDrawingSnapshot)
-      setDrawingCount(drawings.current.drawings().length)
+      const importedCount = drawings.current.importJSON(savedDrawingSnapshot)
+      if (importedCount !== savedDrawingCount) {
+        drawings.current.clear()
+        setDrawingCount(0)
+        setArchiveError(`Only ${importedCount} of ${savedDrawingCount ?? 0} saved annotations were readable. No annotations were shown.`)
+        return
+      }
+      for (const drawing of drawings.current.drawings()) drawings.current.update({ ...drawing, locked: true })
+      drawings.current.select([])
+      setDrawingCount(importedCount)
       setArchiveError('')
     } catch {
       setArchiveError('These annotations were saved in a format this chart version cannot read.')
     }
-  }, [readOnly, savedDrawingSnapshot, savedDrawingLibraryVersion, savedDrawingAnchorSemantics, candles, index, interval])
+  }, [readOnly, savedDrawingSnapshot, savedDrawingCount, savedDrawingLibraryVersion, savedDrawingAnchorSemantics, savedCandleSource, savedCandleSourceRevision, candles, index, interval])
 
   useEffect(() => {
     const toBucket = (time: string) => (Math.floor(Date.parse(`${date}T${time}:00Z`) / (interval * 60000)) * interval * 60) as UTCTimestamp
