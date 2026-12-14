@@ -1,15 +1,17 @@
 import { v } from 'convex/values'
-import { action, internalQuery, mutation, query } from './_generated/server'
+import { action, internalAction, internalMutation, internalQuery, mutation, query } from './_generated/server'
 import { internal } from './_generated/api'
 import { belongsTo, requireOwner } from './identity'
 import { decryptKey } from './providerKeys'
 import { analyzeChart, ChartAnalysisProviderError } from './chartAnalysisProviders'
 import { chartAnalysisSuggestions, chartAnalysisUsage } from './planValidators'
 import { chartAnalysisProvider, parseChartAnalysis, parseChartAnalysisUsage, supportsChartAnalysisProvider } from '../src/domain/chartAnalysis'
+import { deletePrivateImage, getPrivateImage, newImageObjectKeys, putPrivateImage, signImageUpload } from './r2Storage'
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024
 const MAX_PREVIEW_BYTES = 450_000
 const UPLOAD_RESERVATION_MS = 60 * 60 * 1000
+const UPLOAD_STAGING_CLEANUP_MS = 10 * 60 * 1000
 
 export const list = query({ args: { planId: v.id('executionPlans') }, handler: async (ctx, { planId }) => {
   const owner = await requireOwner(ctx)
@@ -150,48 +152,115 @@ export const dismissReview = mutation({ args: { planId: v.id('executionPlans'), 
   return plan.revision + 1
 } })
 
-export const createUploadUrl = mutation({ args: { planId: v.id('executionPlans') }, handler: async (ctx, { planId }) => {
-  const owner = await requireOwner(ctx)
+export const reserveUpload = internalMutation({ args: { owner: v.string(), planId: v.id('executionPlans'), uploadObjectKey: v.string(), objectKey: v.string(), previewObjectKey: v.string(), mimeType: v.union(v.literal('image/png'), v.literal('image/jpeg'), v.literal('image/webp')) }, handler: async (ctx, { owner, planId, uploadObjectKey, objectKey, previewObjectKey, mimeType }) => {
   const plan = await ctx.db.get(planId)
   if (!plan || !belongsTo(plan.owner, owner) || plan.status !== 'draft') throw new Error('Draft plan not found')
   const now = Date.now()
   const pending = await ctx.db.query('pendingPlanUploads').withIndex('by_plan', (q) => q.eq('planId', planId)).collect()
-  for (const row of pending) if (row.expiresAt <= now && belongsTo(row.owner, owner)) await ctx.db.delete(row._id)
   if (pending.filter((row) => row.expiresAt > now && belongsTo(row.owner, owner)).length >= 5) throw new Error('Finish or wait for an existing upload before starting another.')
-  const uploadUrl = await ctx.storage.generateUploadUrl()
-  const reservationId = await ctx.db.insert('pendingPlanUploads', { owner, planId, createdAt: now, expiresAt: now + UPLOAD_RESERVATION_MS })
+  const reservationId = await ctx.db.insert('pendingPlanUploads', { owner, planId, uploadObjectKey, objectKey, previewObjectKey, mimeType, createdAt: now, expiresAt: now + UPLOAD_RESERVATION_MS })
+  await ctx.scheduler.runAt(now + UPLOAD_STAGING_CLEANUP_MS, (internal as any).planImages.cleanupStagedUpload, { uploadObjectKey })
+  await ctx.scheduler.runAt(now + UPLOAD_RESERVATION_MS, (internal as any).planImages.cleanupExpiredUpload, { reservationId })
+  return reservationId
+} })
+
+export const uploadContext = internalQuery({ args: { owner: v.string(), planId: v.id('executionPlans'), reservationId: v.id('pendingPlanUploads') }, handler: async (ctx, { owner, planId, reservationId }) => {
+  const reservation = await ctx.db.get(reservationId)
+  const plan = await ctx.db.get(planId)
+  if (!reservation || !belongsTo(reservation.owner, owner) || reservation.planId !== planId || !reservation.uploadObjectKey || !reservation.objectKey || !reservation.previewObjectKey || !reservation.mimeType || !plan || !belongsTo(plan.owner, owner)) return null
+  return { uploadObjectKey: reservation.uploadObjectKey, objectKey: reservation.objectKey, previewObjectKey: reservation.previewObjectKey, mimeType: reservation.mimeType, expiresAt: reservation.expiresAt, planStatus: plan.status }
+} })
+
+export const discardUpload = internalMutation({ args: { owner: v.string(), planId: v.id('executionPlans'), reservationId: v.id('pendingPlanUploads') }, handler: async (ctx, { owner, planId, reservationId }) => {
+  const reservation = await ctx.db.get(reservationId)
+  if (reservation && belongsTo(reservation.owner, owner) && reservation.planId === planId) await ctx.db.delete(reservationId)
+} })
+
+export const findAttachedUpload = internalQuery({ args: { owner: v.string(), planId: v.id('executionPlans'), objectKey: v.string(), previewObjectKey: v.string() }, handler: async (ctx, { owner, planId, objectKey, previewObjectKey }) => {
+  const images = await ctx.db.query('planImages').withIndex('by_plan', (q) => q.eq('planId', planId)).collect()
+  const image = images.find((row) => belongsTo(row.owner, owner) && row.objectKey === objectKey && row.previewObjectKey === previewObjectKey)
+  return image ? { imageId: image._id } : null
+} })
+
+export const expiredUploadContext = internalQuery({ args: { reservationId: v.id('pendingPlanUploads') }, handler: async (ctx, { reservationId }) => {
+  const reservation = await ctx.db.get(reservationId)
+  return reservation && reservation.expiresAt <= Date.now() ? { uploadObjectKey: reservation.uploadObjectKey, objectKey: reservation.objectKey, previewObjectKey: reservation.previewObjectKey } : null
+} })
+
+export const clearExpiredUpload = internalMutation({ args: { reservationId: v.id('pendingPlanUploads') }, handler: async (ctx, { reservationId }) => {
+  const reservation = await ctx.db.get(reservationId)
+  if (reservation && reservation.expiresAt <= Date.now()) await ctx.db.delete(reservationId)
+} })
+
+export const cleanupExpiredUpload = internalAction({ args: { reservationId: v.id('pendingPlanUploads') }, handler: async (ctx, { reservationId }) => {
+  const refs: any = (internal as any).planImages
+  const expired = await ctx.runQuery(refs.expiredUploadContext, { reservationId }) as { uploadObjectKey?: string; objectKey?: string; previewObjectKey?: string } | null
+  if (!expired) return
+  const keys = [expired.uploadObjectKey, expired.previewObjectKey, expired.objectKey].filter((key): key is string => Boolean(key))
+  await Promise.all(keys.map(deletePrivateImage))
+  await ctx.runMutation(refs.clearExpiredUpload, { reservationId })
+} })
+
+export const cleanupStagedUpload = internalAction({ args: { uploadObjectKey: v.string() }, handler: async (_ctx, { uploadObjectKey }) => {
+  await deletePrivateImage(uploadObjectKey)
+} })
+
+export const attachUpload = internalMutation({ args: { owner: v.string(), planId: v.id('executionPlans'), reservationId: v.id('pendingPlanUploads'), objectKey: v.string(), previewObjectKey: v.string(), mimeType: v.union(v.literal('image/png'), v.literal('image/jpeg'), v.literal('image/webp')), size: v.number() }, handler: async (ctx, { owner, planId, reservationId, objectKey, previewObjectKey, mimeType, size }) => {
+  const reservation = await ctx.db.get(reservationId)
+  if (!reservation || !belongsTo(reservation.owner, owner) || reservation.planId !== planId || reservation.objectKey !== objectKey || reservation.previewObjectKey !== previewObjectKey || reservation.mimeType !== mimeType) throw new Error('Upload reservation not found')
+  const images = await ctx.db.query('planImages').withIndex('by_plan', (q) => q.eq('planId', planId)).collect()
+  const plan = await ctx.db.get(planId)
+  if (!plan || !belongsTo(plan.owner, owner) || plan.status !== 'draft') throw new Error('Draft plan not found')
+  if (reservation.expiresAt <= Date.now()) throw new Error('Upload expired. Choose the chart again.')
+  if (size <= 0 || size > MAX_IMAGE_BYTES) throw new Error('Choose a PNG, JPEG, or WebP chart image smaller than 8 MB.')
+  if (images.filter((image) => belongsTo(image.owner, owner)).length >= 5) throw new Error('A draft can have at most five images.')
+  const imageId = await ctx.db.insert('planImages', { owner, planId, objectKey, previewObjectKey, mimeType, size, createdAt: Date.now() })
+  await ctx.db.delete(reservationId)
+  return { imageId }
+} })
+
+export const createUploadUrl = action({ args: { planId: v.id('executionPlans'), mimeType: v.union(v.literal('image/png'), v.literal('image/jpeg'), v.literal('image/webp')) }, handler: async (ctx, { planId, mimeType }) => {
+  const owner = await requireOwner(ctx)
+  const refs: any = (internal as any).planImages
+  const keys = newImageObjectKeys('plan', String(planId))
+  const uploadUrl = await signImageUpload(keys.uploadObjectKey, mimeType)
+  const reservationId: import('./_generated/dataModel').Id<'pendingPlanUploads'> = await ctx.runMutation(refs.reserveUpload, { owner, planId, ...keys, mimeType })
   return { uploadUrl, reservationId }
 } })
 
-export const add = mutation({ args: { planId: v.id('executionPlans'), reservationId: v.id('pendingPlanUploads'), storageId: v.id('_storage'), previewBase64: v.string() }, handler: async (ctx, { planId, reservationId, storageId, previewBase64 }) => {
+export const add = action({ args: { planId: v.id('executionPlans'), reservationId: v.id('pendingPlanUploads'), previewBase64: v.string() }, handler: async (ctx, { planId, reservationId, previewBase64 }) => {
   const owner = await requireOwner(ctx)
-  const reservation = await ctx.db.get(reservationId)
-  if (!reservation || !belongsTo(reservation.owner, owner) || reservation.planId !== planId) throw new Error('Upload reservation not found')
-  const images = await ctx.db.query('planImages').withIndex('by_plan', (q) => q.eq('planId', planId)).collect()
-  const plan = await ctx.db.get(planId)
-  const discardUpload = async (message: string) => {
-    await ctx.storage.delete(storageId)
-    await ctx.db.delete(reservationId)
-    return { error: message }
+  const refs: any = (internal as any).planImages
+  const reservation = await ctx.runQuery(refs.uploadContext, { owner, planId, reservationId }) as { uploadObjectKey: string; objectKey: string; previewObjectKey: string; mimeType: 'image/png' | 'image/jpeg' | 'image/webp'; expiresAt: number; planStatus: string } | null
+  if (!reservation) throw new Error('Upload reservation not found')
+  const cleanup = async () => {
+    const results = await Promise.allSettled([deletePrivateImage(reservation.uploadObjectKey), deletePrivateImage(reservation.objectKey), deletePrivateImage(reservation.previewObjectKey)])
+    if (results.every((result) => result.status === 'fulfilled')) await ctx.runMutation(refs.discardUpload, { owner, planId, reservationId })
   }
-  if (!plan || !belongsTo(plan.owner, owner) || plan.status !== 'draft') return await discardUpload('Draft plan not found')
-  if (reservation.expiresAt <= Date.now()) return await discardUpload('Upload expired. Choose the chart again.')
-  if (images.filter((image) => belongsTo(image.owner, owner)).length >= 5) return await discardUpload('A draft can have at most five images.')
-  const metadata = await ctx.db.system.get('_storage', storageId)
-  if (!metadata || metadata.size <= 0 || metadata.size > MAX_IMAGE_BYTES || !['image/png', 'image/jpeg', 'image/webp'].includes(metadata.contentType ?? '')) return await discardUpload('Choose a PNG, JPEG, or WebP chart image smaller than 8 MB.')
-  if (previewBase64.length > 620_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(previewBase64)) return await discardUpload('Could not prepare the chart preview. Please choose it again.')
-  let previewBytes: Uint8Array
-  try { previewBytes = Uint8Array.from(atob(previewBase64), (character) => character.charCodeAt(0)) } catch { return await discardUpload('Could not prepare the chart preview. Please choose it again.') }
-  if (previewBytes.length > MAX_PREVIEW_BYTES || previewBytes.length < 3 || previewBytes[0] !== 0xff || previewBytes[1] !== 0xd8 || previewBytes[2] !== 0xff) return await discardUpload('Could not prepare the chart preview. Please choose it again.')
-  const original = await ctx.storage.get(storageId)
-  const bytes = original && new Uint8Array(await original.arrayBuffer())
-  if (!bytes || !hasImageSignature(bytes, metadata.contentType ?? '')) return await discardUpload('The selected file is not a supported image.')
-  const previewBuffer = new ArrayBuffer(previewBytes.length)
-  new Uint8Array(previewBuffer).set(previewBytes)
-  const previewStorageId = await ctx.storage.store(new Blob([previewBuffer], { type: 'image/jpeg' }))
-  const imageId = await ctx.db.insert('planImages', { owner, planId, storageId, previewStorageId, mimeType: metadata.contentType as 'image/png' | 'image/jpeg' | 'image/webp', size: metadata.size, createdAt: Date.now() })
-  await ctx.db.delete(reservationId)
-  return { imageId }
+  try {
+    if (reservation.planStatus !== 'draft') throw new Error('Draft plan not found')
+    if (reservation.expiresAt <= Date.now()) throw new Error('Upload expired. Choose the chart again.')
+    if (previewBase64.length > 620_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(previewBase64)) throw new Error('Could not prepare the chart preview. Please choose it again.')
+    let previewBytes: Uint8Array
+    try { previewBytes = Uint8Array.from(atob(previewBase64), (character) => character.charCodeAt(0)) } catch { throw new Error('Could not prepare the chart preview. Please choose it again.') }
+    if (previewBytes.length > MAX_PREVIEW_BYTES || previewBytes.length < 3 || previewBytes[0] !== 0xff || previewBytes[1] !== 0xd8 || previewBytes[2] !== 0xff) throw new Error('Could not prepare the chart preview. Please choose it again.')
+    const original = await getPrivateImage(reservation.uploadObjectKey, MAX_IMAGE_BYTES)
+    if (!original || original.contentType !== reservation.mimeType || !hasImageSignature(original.bytes, original.contentType)) throw new Error('The selected file is not a supported image.')
+    await putPrivateImage(reservation.objectKey, reservation.mimeType, original.bytes)
+    await putPrivateImage(reservation.previewObjectKey, 'image/jpeg', previewBytes)
+    await deletePrivateImage(reservation.uploadObjectKey)
+    const attached = await ctx.runMutation(refs.attachUpload, { owner, planId, reservationId, objectKey: reservation.objectKey, previewObjectKey: reservation.previewObjectKey, mimeType: reservation.mimeType, size: original.size }) as { imageId: import('./_generated/dataModel').Id<'planImages'> }
+    return attached
+  } catch (error) {
+    const attached = await ctx.runQuery(refs.findAttachedUpload, { owner, planId, objectKey: reservation.objectKey, previewObjectKey: reservation.previewObjectKey }) as { imageId: import('./_generated/dataModel').Id<'planImages'> } | null
+    if (attached) return attached
+    await cleanup()
+    throw error
+  }
+} })
+
+export const deleteRemovedObjects = internalAction({ args: { objectKeys: v.array(v.string()) }, handler: async (_ctx, { objectKeys }) => {
+  await Promise.all(objectKeys.map(deletePrivateImage))
 } })
 
 export const remove = mutation({ args: { imageId: v.id('planImages') }, handler: async (ctx, { imageId }) => {
@@ -199,8 +268,10 @@ export const remove = mutation({ args: { imageId: v.id('planImages') }, handler:
   const image = await ctx.db.get(imageId)
   const plan = image && await ctx.db.get(image.planId)
   if (!image || !plan || !belongsTo(image.owner, owner) || !belongsTo(plan.owner, owner) || plan.status !== 'draft') throw new Error('Draft image not found')
-  await ctx.storage.delete(image.storageId)
-  await ctx.storage.delete(image.previewStorageId)
+  const objectKeys = [image.previewObjectKey, image.objectKey].filter((key): key is string => Boolean(key))
+  if (objectKeys.length) await ctx.scheduler.runAfter(0, (internal as any).planImages.deleteRemovedObjects, { objectKeys })
+  if (image.storageId) await ctx.storage.delete(image.storageId)
+  if (image.previewStorageId) await ctx.storage.delete(image.previewStorageId)
   const analyses = await ctx.db.query('planAnalysisRuns').withIndex('by_plan', (q) => q.eq('planId', plan._id)).collect()
   const removedAnalysisIds = new Set(analyses.filter((analysis) => analysis.imageId === imageId && belongsTo(analysis.owner, owner)).map((analysis) => analysis._id))
   for (const analysisId of removedAnalysisIds) await ctx.db.delete(analysisId)
@@ -215,16 +286,23 @@ export const remove = mutation({ args: { imageId: v.id('planImages') }, handler:
 export const owned = internalQuery({ args: { owner: v.string(), imageId: v.id('planImages') }, handler: async (ctx, { owner, imageId }) => {
   const image = await ctx.db.get(imageId)
   const plan = image && await ctx.db.get(image.planId)
-  return image && plan && belongsTo(image.owner, owner) && belongsTo(plan.owner, owner) ? { storageId: image.storageId, previewStorageId: image.previewStorageId, mimeType: image.mimeType, size: image.size, planId: image.planId, status: plan.status } : null
+  return image && plan && belongsTo(image.owner, owner) && belongsTo(plan.owner, owner) ? { storageId: image.storageId, previewStorageId: image.previewStorageId, objectKey: image.objectKey, previewObjectKey: image.previewObjectKey, mimeType: image.mimeType, size: image.size, planId: image.planId, status: plan.status } : null
 } })
 
 export const get = action({ args: { imageId: v.id('planImages') }, handler: async (ctx, { imageId }): Promise<string | null> => {
   const owner = await requireOwner(ctx)
-  const image = await ctx.runQuery((internal as any).planImages.owned, { owner, imageId }) as { previewStorageId: import('./_generated/dataModel').Id<'_storage'> } | null
+  const image = await ctx.runQuery((internal as any).planImages.owned, { owner, imageId }) as { previewStorageId?: import('./_generated/dataModel').Id<'_storage'>; previewObjectKey?: string } | null
   if (!image) return null
-  const blob = await ctx.storage.get(image.previewStorageId)
-  if (!blob || blob.type !== 'image/jpeg' || blob.size > MAX_PREVIEW_BYTES) return null
-  const bytes = new Uint8Array(await blob.arrayBuffer())
+  const blob = image.previewObjectKey ? await getPrivateImage(image.previewObjectKey, MAX_PREVIEW_BYTES) : image.previewStorageId ? await ctx.storage.get(image.previewStorageId) : null
+  if (!blob) return null
+  let bytes: Uint8Array
+  if ('contentType' in blob) {
+    if (blob.contentType !== 'image/jpeg' || blob.size > MAX_PREVIEW_BYTES) return null
+    bytes = blob.bytes
+  } else {
+    if (blob.type !== 'image/jpeg' || blob.size > MAX_PREVIEW_BYTES) return null
+    bytes = new Uint8Array(await blob.arrayBuffer())
+  }
   let binary = ''
   for (let offset = 0; offset < bytes.length; offset += 0x8000) binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000))
   return `data:image/jpeg;base64,${btoa(binary)}`
@@ -242,7 +320,7 @@ export const analyze = action({ args: { imageId: v.id('planImages'), strategyVer
   const refs = (internal as any).planImages
   const providerDetails = chartAnalysisProvider(provider)
   if (!providerDetails || !supportsChartAnalysisProvider(provider, model)) throw new Error('That chart analysis provider or model is not configured.')
-  const image = await ctx.runQuery(refs.owned, { owner, imageId }) as { storageId: import('./_generated/dataModel').Id<'_storage'>; mimeType: 'image/png' | 'image/jpeg' | 'image/webp'; size: number; planId: import('./_generated/dataModel').Id<'executionPlans'>; status: string } | null
+  const image = await ctx.runQuery(refs.owned, { owner, imageId }) as { storageId?: import('./_generated/dataModel').Id<'_storage'>; objectKey?: string; mimeType: 'image/png' | 'image/jpeg' | 'image/webp'; size: number; planId: import('./_generated/dataModel').Id<'executionPlans'>; status: string } | null
   if (!image || image.status !== 'draft') throw new Error('Plan image not found in an editable draft')
   const strategy = strategyVersionId ? await ctx.runQuery(refs.strategyContext, { owner, versionId: strategyVersionId }) : null
   const keyRecord = providerDetails.credentialScope === 'super_admin'
@@ -252,9 +330,16 @@ export const analyze = action({ args: { imageId: v.id('planImages'), strategyVer
   let key: string
   try { key = await decryptKey({ ...keyRecord, owner: providerDetails.credentialScope === 'super_admin' ? 'system' : owner, provider }) }
   catch { throw new Error('The provider key could not be decrypted. Check the server encryption configuration.') }
-  const blob = await ctx.storage.get(image.storageId)
-  if (!blob || blob.type !== image.mimeType || blob.size !== image.size || blob.size > MAX_IMAGE_BYTES) throw new Error('Plan image is unavailable')
-  const bytes = new Uint8Array(await blob.arrayBuffer())
+  const blob = image.objectKey ? await getPrivateImage(image.objectKey, MAX_IMAGE_BYTES) : image.storageId ? await ctx.storage.get(image.storageId) : null
+  if (!blob) throw new Error('Plan image is unavailable')
+  let bytes: Uint8Array
+  if ('contentType' in blob) {
+    if (blob.contentType !== image.mimeType || blob.size !== image.size || blob.size > MAX_IMAGE_BYTES) throw new Error('Plan image is unavailable')
+    bytes = blob.bytes
+  } else {
+    if (blob.type !== image.mimeType || blob.size !== image.size || blob.size > MAX_IMAGE_BYTES) throw new Error('Plan image is unavailable')
+    bytes = new Uint8Array(await blob.arrayBuffer())
+  }
   const recordUsage = (args: { model: string; status: 'completed' | 'failed'; usage?: ReturnType<typeof parseChartAnalysisUsage> }) => ctx.runMutation((internal as any).aiCalibration.recordUsageInternal, { provider, ...args })
   try {
     const result = await analyzeChart(provider, model, { image: bytes, mimeType: image.mimeType, strategy: strategy ?? undefined, apiKey: key })

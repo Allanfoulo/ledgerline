@@ -13,6 +13,7 @@ This directory owns Convex functions and persistence boundaries. `convex/_genera
 - Authenticate protected operations and derive the acting user on the server. Enforce that each document belongs to that user before reading or mutating it; client-provided account IDs are selectors, never proof of ownership.
 - Validate arguments with Convex validators and preserve schema invariants. Make imports and connector synchronization safely repeatable where the domain uses stable external identifiers.
 - Keep secrets and provider credentials server-side. Do not return or log secret values; preserve encryption and key-rotation constraints documented in `README.md`.
+- User-uploaded chart evidence uses private Cloudflare R2 object keys for new uploads. Only owner-checked Convex actions may issue short-lived upload URLs, read objects, or delete them; never return R2 credentials or persistent object URLs to the browser. Existing Convex `_storage` images remain readable until explicitly migrated.
 - Keep trade calculations and use-case rules in the domain/application boundary rather than duplicating them in mutations.
 - Backtest and replay persistence represents practice data; do not merge it into real trade records.
 
