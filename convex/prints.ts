@@ -4,6 +4,7 @@ import { internal } from './_generated/api'
 import type { Doc, Id } from './_generated/dataModel'
 import { requireOwner, belongsTo } from './identity'
 import { buildPrintChart } from '../src/domain/printChart'
+import { getPrivateImage } from './r2Storage'
 
 function chartTrade(trade: Doc<'journalTrades'>, executions: Doc<'tradeExecutions'>[]) {
   if (trade.state === 'open' || trade.exit === undefined || !trade.exitTime) throw new Error('This print has no closed execution.')
@@ -109,26 +110,36 @@ export const artifact = query({ args: { tradeId: v.id('journalTrades') }, handle
   const capturedAt = print.capturedAt
   const sourceRetrievedAt = print.sourceRetrievedAt
   const chart = print.candles?.length && sourceRetrievedAt !== undefined ? buildPrintChart(chartTrade(trade, executions), print.candles, 'mt5_candles', new Date(sourceRetrievedAt).toISOString()) : null
-  return { status: print.status, origin: print.origin, imageAvailable: !!print.imageStorageId, capturedAt, sourceRetrievedAt, coverage: print.coverage, chart }
+  return { status: print.status, origin: print.origin, imageAvailable: !!(print.imageStorageId || print.imageObjectKey), capturedAt, sourceRetrievedAt, coverage: print.coverage, chart }
 } })
 
 export const ownedImage = internalQuery({ args: { owner: v.string(), tradeId: v.id('journalTrades') }, handler: async (ctx, { owner, tradeId }) => {
   const print = await ctx.db.query('tradePrints').withIndex('by_trade', (q) => q.eq('tradeId', tradeId)).unique()
   const trade = await ctx.db.get(tradeId)
   const account = print ? await ctx.db.get(print.accountId) : null
-  return print && trade && account && trade.accountId === print.accountId && belongsTo(print.owner, owner) && belongsTo(trade.owner, owner) && belongsTo(account.owner, owner) ? print.imageStorageId ?? null : null
+  return print && trade && account && trade.accountId === print.accountId && belongsTo(print.owner, owner) && belongsTo(trade.owner, owner) && belongsTo(account.owner, owner) ? { storageId: print.imageStorageId, objectKey: print.imageObjectKey } : null
 } })
 
 // Return bytes only to the signed-in owner. Storage URLs are bearer links and
 // are deliberately never returned to the browser.
 export const getImage = action({ args: { tradeId: v.id('journalTrades') }, handler: async (ctx, { tradeId }): Promise<string | null> => {
   const owner = await requireOwner(ctx)
-  const storageId: Id<'_storage'> | null = await ctx.runQuery(internal.prints.ownedImage, { owner, tradeId })
-  if (!storageId) return null
-  const blob = await ctx.storage.get(storageId)
-  if (!blob || !['image/png', 'image/jpeg', 'image/webp'].includes(blob.type) || blob.size > 8 * 1024 * 1024) return null
-  const bytes = new Uint8Array(await blob.arrayBuffer())
+  const image: { storageId?: Id<'_storage'>; objectKey?: string } | null = await ctx.runQuery(internal.prints.ownedImage, { owner, tradeId })
+  if (!image) return null
+  const blob = image.objectKey ? await getPrivateImage(image.objectKey, 8 * 1024 * 1024) : image.storageId ? await ctx.storage.get(image.storageId) : null
+  if (!blob) return null
+  let mimeType: string
+  let bytes: Uint8Array
+  if ('contentType' in blob) {
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(blob.contentType) || blob.size > 8 * 1024 * 1024) return null
+    mimeType = blob.contentType
+    bytes = blob.bytes
+  } else {
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(blob.type) || blob.size > 8 * 1024 * 1024) return null
+    mimeType = blob.type
+    bytes = new Uint8Array(await blob.arrayBuffer())
+  }
   let binary = ''
   for (let start = 0; start < bytes.length; start += 0x8000) binary += String.fromCharCode(...bytes.subarray(start, start + 0x8000))
-  return `data:${blob.type};base64,${btoa(binary)}`
+  return `data:${mimeType};base64,${btoa(binary)}`
 } })

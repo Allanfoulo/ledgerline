@@ -58,8 +58,8 @@ export default function PlanImageWorkflow({ planId, revision, onRevisionChange, 
   const images = useQuery(imageApi.list, { planId: planId as Id<'executionPlans'> }) as ImageItem[] | undefined
   const context = useQuery(imageApi.draftContext, { planId: planId as Id<'executionPlans'> }) as { strategyVersionId: Id<'strategyVersions'> | null; strategyId: Id<'strategies'> | null; analysis: { id: Id<'planAnalysisRuns'>; imageId: Id<'planImages'>; provider: string; model: string; createdAt: number; suggestions: ChartAnalysisDraft; reviewState: string } | null } | null | undefined
   const strategies = useQuery(imageApi.strategyChoices, {}) as StrategyChoice[] | undefined
-  const createUploadUrl = useMutation(imageApi.createUploadUrl)
-  const attach = useMutation(imageApi.add)
+  const createUploadUrl = useAction(imageApi.createUploadUrl)
+  const attach = useAction(imageApi.add)
   const remove = useMutation(imageApi.remove)
   const setDraftContext = useMutation(imageApi.setDraftContext)
   const saveReviewDraft = useMutation(imageApi.saveReviewDraft)
@@ -102,12 +102,12 @@ export default function PlanImageWorkflow({ planId, revision, onRevisionChange, 
     setBusy(true); setError(''); setMessage('Preparing the private chart upload…')
     try {
       const previewBase64 = await makePreview(file)
-      const reservation = await createUploadUrl({ planId }) as { uploadUrl: string; reservationId: Id<'pendingPlanUploads'> }
-      const response = await fetch(reservation.uploadUrl, { method: 'POST', headers: { 'Content-Type': file.type }, body: file })
+      const mimeType = file.type as 'image/png' | 'image/jpeg' | 'image/webp'
+      const reservation = await createUploadUrl({ planId, mimeType }) as { uploadUrl: string; reservationId: Id<'pendingPlanUploads'> }
+      const response = await fetch(reservation.uploadUrl, { method: 'PUT', headers: { 'Content-Type': mimeType }, body: file })
       if (!response.ok) throw new Error('The chart could not be uploaded. Check your connection and try again.')
-      const result = await response.json() as { storageId: Id<'_storage'> }
-      const attached = await attach({ planId, reservationId: reservation.reservationId, storageId: result.storageId, previewBase64 }) as { imageId?: string; error?: string }
-      if (attached.error || !attached.imageId) throw new Error(attached.error ?? 'The chart could not be attached to this draft.')
+      const attached = await attach({ planId, reservationId: reservation.reservationId, previewBase64 }) as { imageId?: string }
+      if (!attached.imageId) throw new Error('The chart could not be attached to this draft.')
       setMessage('Original chart saved privately. A smaller preview is used inside the journal.')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'The chart could not be uploaded.')

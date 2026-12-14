@@ -1,6 +1,6 @@
 import { v } from 'convex/values'
 import type { FieldTypeFromFieldPath, GenericDocument, IndexRangeBuilder } from 'convex/server'
-import { action, internalMutation, internalQuery, mutation, query } from './_generated/server'
+import { action, internalAction, internalMutation, internalQuery, mutation, query } from './_generated/server'
 import { internal } from './_generated/api'
 import type { Doc, Id } from './_generated/dataModel'
 import { belongsTo, requireOwner } from './identity'
@@ -11,10 +11,12 @@ import { confirmScreenshotTrade as buildConfirmedScreenshotTrade, parsePostTrade
 import { tradeFingerprint } from '../src/domain/trade'
 import { fillAction } from '../src/domain/position'
 import { analysisUsage, postTradeAnalysis as postTradeAnalysisValidator, screenshotDraft } from './postTradeValidators'
+import { deletePrivateImage, getPrivateImage, newImageObjectKeys, putPrivateImage, signImageUpload } from './r2Storage'
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024
 const MAX_PREVIEW_BYTES = 450_000
 const UPLOAD_RESERVATION_MS = 60 * 60 * 1000
+const UPLOAD_STAGING_CLEANUP_MS = 10 * 60 * 1000
 const ownerRange = (owner: string) => <Document extends GenericDocument & { owner: string }, IndexFields extends ['owner', ...string[]]>(q: IndexRangeBuilder<Document, IndexFields>) => q.gte('owner', owner as FieldTypeFromFieldPath<Document, IndexFields[0]>).lt('owner', `${owner}}` as FieldTypeFromFieldPath<Document, IndexFields[0]>)
 
 type IntakeId = Id<'postTradeIntakes'>
@@ -151,40 +153,69 @@ export const createScreenshotDraft = mutation({ args: { accountId: v.id('trading
   return intakeId
 } })
 
-export const createUploadUrl = mutation({ args: { intakeId: v.id('postTradeIntakes') }, handler: async (ctx, { intakeId }) => {
-  const owner = await requireOwner(ctx)
+export const reserveUpload = internalMutation({ args: { owner: v.string(), intakeId: v.id('postTradeIntakes'), uploadObjectKey: v.string(), objectKey: v.string(), previewObjectKey: v.string(), mimeType: v.union(v.literal('image/png'), v.literal('image/jpeg'), v.literal('image/webp')) }, handler: async (ctx, { owner, intakeId, uploadObjectKey, objectKey, previewObjectKey, mimeType }) => {
   const { intake } = await ownedIntake(ctx, intakeId, owner)
   if (intake.status === 'confirmed' || intake.status === 'dismissed') throw new Error('This post-trade review is no longer editable.')
-  const reservationId = await ctx.db.insert('pendingPostTradeUploads', { owner, intakeId, createdAt: Date.now(), expiresAt: Date.now() + UPLOAD_RESERVATION_MS })
-  return { uploadUrl: await ctx.storage.generateUploadUrl(), reservationId }
+  const now = Date.now()
+  const pending = await ctx.db.query('pendingPostTradeUploads').withIndex('by_intake', (q) => q.eq('intakeId', intakeId)).collect()
+  if (pending.filter((row) => row.expiresAt > now && belongsTo(row.owner, owner)).length >= 5) throw new Error('Finish or wait for an existing upload before starting another.')
+  const reservationId = await ctx.db.insert('pendingPostTradeUploads', { owner, intakeId, uploadObjectKey, objectKey, previewObjectKey, mimeType, createdAt: now, expiresAt: now + UPLOAD_RESERVATION_MS })
+  await ctx.scheduler.runAt(now + UPLOAD_STAGING_CLEANUP_MS, (internal as any).postTradeReviews.cleanupStagedUpload, { uploadObjectKey })
+  await ctx.scheduler.runAt(now + UPLOAD_RESERVATION_MS, (internal as any).postTradeReviews.cleanupExpiredUpload, { reservationId })
+  return reservationId
 } })
 
-export const addImage = mutation({ args: { intakeId: v.id('postTradeIntakes'), reservationId: v.id('pendingPostTradeUploads'), storageId: v.id('_storage'), previewBase64: v.string() }, handler: async (ctx, { intakeId, reservationId, storageId, previewBase64 }) => {
-  const owner = await requireOwner(ctx)
+export const uploadContext = internalQuery({ args: { owner: v.string(), intakeId: v.id('postTradeIntakes'), reservationId: v.id('pendingPostTradeUploads') }, handler: async (ctx, { owner, intakeId, reservationId }) => {
   const reservation = await ctx.db.get(reservationId)
   const { intake } = await ownedIntake(ctx, intakeId, owner)
-  const discard = async (message: string) => {
-    await ctx.storage.delete(storageId)
-    await ctx.db.delete(reservationId)
-    return { error: message }
-  }
-  if (!reservation || reservation.intakeId !== intakeId || !belongsTo(reservation.owner, owner) || reservation.expiresAt <= Date.now()) return await discard('Upload expired. Choose the chart again.')
-  if (intake.status === 'confirmed' || intake.status === 'dismissed') return await discard('This post-trade review is no longer editable.')
+  if (!reservation || reservation.intakeId !== intakeId || !belongsTo(reservation.owner, owner) || !reservation.uploadObjectKey || !reservation.objectKey || !reservation.previewObjectKey || !reservation.mimeType) return null
+  return { uploadObjectKey: reservation.uploadObjectKey, objectKey: reservation.objectKey, previewObjectKey: reservation.previewObjectKey, mimeType: reservation.mimeType, expiresAt: reservation.expiresAt, status: intake.status }
+} })
+
+export const discardUpload = internalMutation({ args: { owner: v.string(), intakeId: v.id('postTradeIntakes'), reservationId: v.id('pendingPostTradeUploads') }, handler: async (ctx, { owner, intakeId, reservationId }) => {
+  const reservation = await ctx.db.get(reservationId)
+  if (reservation && reservation.intakeId === intakeId && belongsTo(reservation.owner, owner)) await ctx.db.delete(reservationId)
+} })
+
+export const findAttachedUpload = internalQuery({ args: { owner: v.string(), intakeId: v.id('postTradeIntakes'), objectKey: v.string(), previewObjectKey: v.string() }, handler: async (ctx, { owner, intakeId, objectKey, previewObjectKey }) => {
   const images = await ctx.db.query('postTradeImages').withIndex('by_intake', (q) => q.eq('intakeId', intakeId)).collect()
-  if (images.filter((image) => belongsTo(image.owner, owner)).length >= 5) return await discard('A post-trade review can keep up to five chart images.')
-  const metadata = await ctx.db.system.get('_storage', storageId)
-  if (!metadata || metadata.size <= 0 || metadata.size > MAX_IMAGE_BYTES || !['image/png', 'image/jpeg', 'image/webp'].includes(metadata.contentType ?? '')) return await discard('Choose a PNG, JPEG, or WebP chart image smaller than 8 MB.')
-  if (previewBase64.length > 620_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(previewBase64)) return await discard('Could not prepare the chart preview. Please choose it again.')
-  let previewBytes: Uint8Array
-  try { previewBytes = Uint8Array.from(atob(previewBase64), (character) => character.charCodeAt(0)) } catch { return await discard('Could not prepare the chart preview. Please choose it again.') }
-  if (previewBytes.length > MAX_PREVIEW_BYTES || previewBytes.length < 3 || previewBytes[0] !== 0xff || previewBytes[1] !== 0xd8 || previewBytes[2] !== 0xff) return await discard('Could not prepare the chart preview. Please choose it again.')
-  const original = await ctx.storage.get(storageId)
-  const originalBytes = original && new Uint8Array(await original.arrayBuffer())
-  if (!originalBytes || !hasImageSignature(originalBytes, metadata.contentType ?? '')) return await discard('The selected file is not a supported image.')
-  const previewBuffer = new ArrayBuffer(previewBytes.length)
-  new Uint8Array(previewBuffer).set(previewBytes)
-  const previewStorageId = await ctx.storage.store(new Blob([previewBuffer], { type: 'image/jpeg' }))
-  const imageId = await ctx.db.insert('postTradeImages', { owner, intakeId, storageId, previewStorageId, mimeType: metadata.contentType as 'image/png' | 'image/jpeg' | 'image/webp', size: metadata.size, createdAt: Date.now() })
+  const image = images.find((row) => belongsTo(row.owner, owner) && row.objectKey === objectKey && row.previewObjectKey === previewObjectKey)
+  return image ? { imageId: image._id } : null
+} })
+
+export const expiredUploadContext = internalQuery({ args: { reservationId: v.id('pendingPostTradeUploads') }, handler: async (ctx, { reservationId }) => {
+  const reservation = await ctx.db.get(reservationId)
+  return reservation && reservation.expiresAt <= Date.now() ? { uploadObjectKey: reservation.uploadObjectKey, objectKey: reservation.objectKey, previewObjectKey: reservation.previewObjectKey } : null
+} })
+
+export const clearExpiredUpload = internalMutation({ args: { reservationId: v.id('pendingPostTradeUploads') }, handler: async (ctx, { reservationId }) => {
+  const reservation = await ctx.db.get(reservationId)
+  if (reservation && reservation.expiresAt <= Date.now()) await ctx.db.delete(reservationId)
+} })
+
+export const cleanupExpiredUpload = internalAction({ args: { reservationId: v.id('pendingPostTradeUploads') }, handler: async (ctx, { reservationId }) => {
+  const refs: any = (internal as any).postTradeReviews
+  const expired = await ctx.runQuery(refs.expiredUploadContext, { reservationId }) as { uploadObjectKey?: string; objectKey?: string; previewObjectKey?: string } | null
+  if (!expired) return
+  const keys = [expired.uploadObjectKey, expired.previewObjectKey, expired.objectKey].filter((key): key is string => Boolean(key))
+  await Promise.all(keys.map(deletePrivateImage))
+  await ctx.runMutation(refs.clearExpiredUpload, { reservationId })
+} })
+
+export const cleanupStagedUpload = internalAction({ args: { uploadObjectKey: v.string() }, handler: async (_ctx, { uploadObjectKey }) => {
+  await deletePrivateImage(uploadObjectKey)
+} })
+
+export const attachUpload = internalMutation({ args: { owner: v.string(), intakeId: v.id('postTradeIntakes'), reservationId: v.id('pendingPostTradeUploads'), objectKey: v.string(), previewObjectKey: v.string(), mimeType: v.union(v.literal('image/png'), v.literal('image/jpeg'), v.literal('image/webp')), size: v.number() }, handler: async (ctx, { owner, intakeId, reservationId, objectKey, previewObjectKey, mimeType, size }) => {
+  const reservation = await ctx.db.get(reservationId)
+  const { intake } = await ownedIntake(ctx, intakeId, owner)
+  if (!reservation || reservation.intakeId !== intakeId || !belongsTo(reservation.owner, owner) || reservation.objectKey !== objectKey || reservation.previewObjectKey !== previewObjectKey || reservation.mimeType !== mimeType) throw new Error('Upload reservation not found')
+  if (reservation.expiresAt <= Date.now()) throw new Error('Upload expired. Choose the chart again.')
+  if (intake.status === 'confirmed' || intake.status === 'dismissed') throw new Error('This post-trade review is no longer editable.')
+  const images = await ctx.db.query('postTradeImages').withIndex('by_intake', (q) => q.eq('intakeId', intakeId)).collect()
+  if (size <= 0 || size > MAX_IMAGE_BYTES) throw new Error('Choose a PNG, JPEG, or WebP chart image smaller than 8 MB.')
+  if (images.filter((image) => belongsTo(image.owner, owner)).length >= 5) throw new Error('A post-trade review can keep up to five chart images.')
+  const imageId = await ctx.db.insert('postTradeImages', { owner, intakeId, objectKey, previewObjectKey, mimeType, size, createdAt: Date.now() })
   await ctx.db.delete(reservationId)
   const previousAnalysis = intake.latestAnalysisRunId ? await ctx.db.get(intake.latestAnalysisRunId) : null
   if (previousAnalysis && belongsTo(previousAnalysis.owner, owner)) await ctx.db.patch(previousAnalysis._id, { reviewState: 'superseded' })
@@ -193,6 +224,45 @@ export const addImage = mutation({ args: { intakeId: v.id('postTradeIntakes'), r
   const updated = await ctx.db.get(intakeId)
   if (updated) await appendVersion(ctx, updated as IntakeDoc, { status, draft: updated.draft, analysisRunId: updated.latestAnalysisRunId })
   return { imageId }
+} })
+
+export const createUploadUrl = action({ args: { intakeId: v.id('postTradeIntakes'), mimeType: v.union(v.literal('image/png'), v.literal('image/jpeg'), v.literal('image/webp')) }, handler: async (ctx, { intakeId, mimeType }) => {
+  const owner = await requireOwner(ctx)
+  const refs: any = (internal as any).postTradeReviews
+  const keys = newImageObjectKeys('post-trade', String(intakeId))
+  const uploadUrl = await signImageUpload(keys.uploadObjectKey, mimeType)
+  const reservationId: Id<'pendingPostTradeUploads'> = await ctx.runMutation(refs.reserveUpload, { owner, intakeId, ...keys, mimeType })
+  return { uploadUrl, reservationId }
+} })
+
+export const addImage = action({ args: { intakeId: v.id('postTradeIntakes'), reservationId: v.id('pendingPostTradeUploads'), previewBase64: v.string() }, handler: async (ctx, { intakeId, reservationId, previewBase64 }) => {
+  const owner = await requireOwner(ctx)
+  const refs: any = (internal as any).postTradeReviews
+  const reservation = await ctx.runQuery(refs.uploadContext, { owner, intakeId, reservationId }) as { uploadObjectKey: string; objectKey: string; previewObjectKey: string; mimeType: 'image/png' | 'image/jpeg' | 'image/webp'; expiresAt: number; status: string } | null
+  if (!reservation) throw new Error('Upload reservation not found')
+  const cleanup = async () => {
+    const results = await Promise.allSettled([deletePrivateImage(reservation.uploadObjectKey), deletePrivateImage(reservation.objectKey), deletePrivateImage(reservation.previewObjectKey)])
+    if (results.every((result) => result.status === 'fulfilled')) await ctx.runMutation(refs.discardUpload, { owner, intakeId, reservationId })
+  }
+  try {
+    if (reservation.expiresAt <= Date.now()) throw new Error('Upload expired. Choose the chart again.')
+    if (reservation.status === 'confirmed' || reservation.status === 'dismissed') throw new Error('This post-trade review is no longer editable.')
+    if (previewBase64.length > 620_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(previewBase64)) throw new Error('Could not prepare the chart preview. Please choose it again.')
+    let previewBytes: Uint8Array
+    try { previewBytes = Uint8Array.from(atob(previewBase64), (character) => character.charCodeAt(0)) } catch { throw new Error('Could not prepare the chart preview. Please choose it again.') }
+    if (previewBytes.length > MAX_PREVIEW_BYTES || previewBytes.length < 3 || previewBytes[0] !== 0xff || previewBytes[1] !== 0xd8 || previewBytes[2] !== 0xff) throw new Error('Could not prepare the chart preview. Please choose it again.')
+    const original = await getPrivateImage(reservation.uploadObjectKey, MAX_IMAGE_BYTES)
+    if (!original || original.contentType !== reservation.mimeType || !hasImageSignature(original.bytes, original.contentType)) throw new Error('The selected file is not a supported image.')
+    await putPrivateImage(reservation.objectKey, reservation.mimeType, original.bytes)
+    await putPrivateImage(reservation.previewObjectKey, 'image/jpeg', previewBytes)
+    await deletePrivateImage(reservation.uploadObjectKey)
+    return await ctx.runMutation(refs.attachUpload, { owner, intakeId, reservationId, objectKey: reservation.objectKey, previewObjectKey: reservation.previewObjectKey, mimeType: reservation.mimeType, size: original.size }) as { imageId: ImageId }
+  } catch (error) {
+    const attached = await ctx.runQuery(refs.findAttachedUpload, { owner, intakeId, objectKey: reservation.objectKey, previewObjectKey: reservation.previewObjectKey }) as { imageId: ImageId } | null
+    if (attached) return attached
+    await cleanup()
+    throw error
+  }
 } })
 
 export const selectStrategy = mutation({ args: { intakeId: v.id('postTradeIntakes'), expectedRevision: v.number(), strategyVersionId: v.optional(v.id('strategyVersions')) }, handler: async (ctx, { intakeId, expectedRevision, strategyVersionId }) => {
@@ -248,16 +318,23 @@ export const ownedImage = internalQuery({ args: { owner: v.string(), imageId: v.
   const image = await ctx.db.get(imageId)
   const intake = image && await ctx.db.get(image.intakeId)
   const account = intake && await ctx.db.get(intake.accountId)
-  return image && intake && account && belongsTo(image.owner, owner) && belongsTo(intake.owner, owner) && belongsTo(account.owner, owner) ? { storageId: image.storageId, previewStorageId: image.previewStorageId, mimeType: image.mimeType, size: image.size, intakeId: intake._id } : null
+  return image && intake && account && belongsTo(image.owner, owner) && belongsTo(intake.owner, owner) && belongsTo(account.owner, owner) ? { storageId: image.storageId, previewStorageId: image.previewStorageId, objectKey: image.objectKey, previewObjectKey: image.previewObjectKey, mimeType: image.mimeType, size: image.size, intakeId: intake._id } : null
 } })
 
 export const getImage = action({ args: { imageId: v.id('postTradeImages') }, handler: async (ctx, { imageId }): Promise<string | null> => {
   const owner = await requireOwner(ctx)
-  const image = await ctx.runQuery((internal as any).postTradeReviews.ownedImage, { owner, imageId }) as { previewStorageId: Id<'_storage'> } | null
+  const image = await ctx.runQuery((internal as any).postTradeReviews.ownedImage, { owner, imageId }) as { previewStorageId?: Id<'_storage'>; previewObjectKey?: string } | null
   if (!image) return null
-  const blob = await ctx.storage.get(image.previewStorageId)
-  if (!blob || blob.type !== 'image/jpeg' || blob.size > MAX_PREVIEW_BYTES) return null
-  const bytes = new Uint8Array(await blob.arrayBuffer())
+  const blob = image.previewObjectKey ? await getPrivateImage(image.previewObjectKey, MAX_PREVIEW_BYTES) : image.previewStorageId ? await ctx.storage.get(image.previewStorageId) : null
+  if (!blob) return null
+  let bytes: Uint8Array
+  if ('contentType' in blob) {
+    if (blob.contentType !== 'image/jpeg' || blob.size > MAX_PREVIEW_BYTES) return null
+    bytes = blob.bytes
+  } else {
+    if (blob.type !== 'image/jpeg' || blob.size > MAX_PREVIEW_BYTES) return null
+    bytes = new Uint8Array(await blob.arrayBuffer())
+  }
   let binary = ''
   for (let offset = 0; offset < bytes.length; offset += 0x8000) binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000))
   return `data:image/jpeg;base64,${btoa(binary)}`
@@ -316,7 +393,7 @@ export const ownedAnalysisInput = internalQuery({ args: { owner: v.string(), int
     const source = await sourceExecutionForIntake(ctx, intake, owner)
     execution = { instrument: trade.pair, side: trade.side, fills: source?.fills ?? [] }
   }
-  return { intakeId, revision: intake.revision, image: { storageId: image.storageId, mimeType: image.mimeType, size: image.size, imageId: image._id }, strategyVersionId: intake.strategyVersionId, strategy, execution }
+  return { intakeId, revision: intake.revision, image: { storageId: image.storageId, objectKey: image.objectKey, mimeType: image.mimeType, size: image.size, imageId: image._id }, strategyVersionId: intake.strategyVersionId, strategy, execution }
 } })
 
 export const persistAnalysis = internalMutation({ args: { owner: v.string(), intakeId: v.id('postTradeIntakes'), expectedRevision: v.number(), imageId: v.id('postTradeImages'), strategyVersionId: v.optional(v.id('strategyVersions')), provider: v.string(), model: v.string(), suggestions: postTradeAnalysisValidator, usage: v.optional(analysisUsage) }, handler: async (ctx, args) => {
@@ -341,7 +418,7 @@ export const analyze = action({ args: { intakeId: v.id('postTradeIntakes'), prov
   if (!providerDetails || !supportsChartAnalysisProvider(provider, model)) throw new Error('That chart analysis provider or model is not configured.')
   const refs = (internal as any).postTradeReviews
   const input = await ctx.runQuery(refs.ownedAnalysisInput, { owner, intakeId }) as {
-    intakeId: IntakeId; revision: number; image: { storageId: Id<'_storage'>; mimeType: 'image/png' | 'image/jpeg' | 'image/webp'; size: number; imageId: ImageId };
+    intakeId: IntakeId; revision: number; image: { storageId?: Id<'_storage'>; objectKey?: string; mimeType: 'image/png' | 'image/jpeg' | 'image/webp'; size: number; imageId: ImageId };
     strategyVersionId?: StrategyVersionId; strategy?: { name: string; description?: string; rules: string[]; signals: Array<{ name: string; description: string }> };
     execution?: { instrument: string; side: 'Long' | 'Short'; fills: SourceExecutionFill[] }
   }
@@ -352,9 +429,16 @@ export const analyze = action({ args: { intakeId: v.id('postTradeIntakes'), prov
   let key: string
   try { key = await decryptKey({ ...keyRecord, owner: providerDetails.credentialScope === 'super_admin' ? 'system' : owner, provider }) }
   catch { throw new Error('The provider key could not be decrypted. Check the server encryption configuration.') }
-  const blob = await ctx.storage.get(input.image.storageId)
-  if (!blob || blob.type !== input.image.mimeType || blob.size !== input.image.size || blob.size > MAX_IMAGE_BYTES) throw new Error('Chart image is unavailable')
-  const bytes = new Uint8Array(await blob.arrayBuffer())
+  const blob = input.image.objectKey ? await getPrivateImage(input.image.objectKey, MAX_IMAGE_BYTES) : input.image.storageId ? await ctx.storage.get(input.image.storageId) : null
+  if (!blob) throw new Error('Chart image is unavailable')
+  let bytes: Uint8Array
+  if ('contentType' in blob) {
+    if (blob.contentType !== input.image.mimeType || blob.size !== input.image.size || blob.size > MAX_IMAGE_BYTES) throw new Error('Chart image is unavailable')
+    bytes = blob.bytes
+  } else {
+    if (blob.type !== input.image.mimeType || blob.size !== input.image.size || blob.size > MAX_IMAGE_BYTES) throw new Error('Chart image is unavailable')
+    bytes = new Uint8Array(await blob.arrayBuffer())
+  }
   const recordUsage = (status: 'completed' | 'failed', usedModel: string, usage?: ReturnType<typeof parseChartAnalysisUsage>) => ctx.runMutation((internal as any).aiCalibration.recordUsageInternal, { provider, model: usedModel, status, usage })
   let result: Awaited<ReturnType<typeof analyzePostTradeChart>>
   try {
@@ -397,7 +481,7 @@ export const confirmScreenshotTrade = mutation({ args: { intakeId: v.id('postTra
   if (intake.confirmedTradeId && intake.printId) return { tradeId: intake.confirmedTradeId, printId: intake.printId, duplicate: true }
   if (!intake.imageId || !intake.strategyContextConfirmed || intake.revision !== expectedRevision || !intake.draft) throw new Error('Save the chart, confirm the strategy choice, and reload the draft before creating a trade.')
   const image = await ctx.db.get(intake.imageId)
-  if (!image || image.intakeId !== intakeId || !belongsTo(image.owner, owner)) throw new Error('Chart evidence not found.')
+  if (!image || image.intakeId !== intakeId || !belongsTo(image.owner, owner) || (!image.previewObjectKey && !image.previewStorageId)) throw new Error('Chart evidence not found.')
   const result = buildConfirmedScreenshotTrade(intake.draft as ScreenshotTradeDraft)
   if (result.errors.length || !result.value) throw new Error(result.errors.join(' '))
   const account = await ctx.db.get(intake.accountId)
@@ -416,7 +500,7 @@ export const confirmScreenshotTrade = mutation({ args: { intakeId: v.id('postTra
   for (const [index, execution] of result.value.executions.entries()) {
     await ctx.db.insert('tradeExecutions', { owner, accountId: intake.accountId, tradeId, date: execution.date, time: execution.time, action: execution.action, price: execution.price, lots: execution.lots, sequence: index + 1, idempotencyKey: `${creationToken}:${index + 1}` })
   }
-  const printId = await ctx.db.insert('tradePrints', { owner, accountId: intake.accountId, tradeId, origin: 'screenshot', timePrecision: 'minute', status: 'user_uploaded', imageStorageId: image.previewStorageId, capturedAt: image.createdAt, createdAt: Date.now(), schemaVersion: 1 })
+  const printId = await ctx.db.insert('tradePrints', { owner, accountId: intake.accountId, tradeId, origin: 'screenshot', timePrecision: 'minute', status: 'user_uploaded', ...(image.previewObjectKey ? { imageObjectKey: image.previewObjectKey } : { imageStorageId: image.previewStorageId }), capturedAt: image.createdAt, createdAt: Date.now(), schemaVersion: 1 })
   const revision = intake.revision + 1
   await ctx.db.patch(intakeId, { tradeId, printId, confirmedTradeId: tradeId, status: 'confirmed', revision, updatedAt: Date.now() })
   const updated = await ctx.db.get(intakeId)

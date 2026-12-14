@@ -34,8 +34,8 @@ export function useConvexPostTradeReviews(authenticated: boolean, accountId: str
   const analyzeMutation = useAction(postTradeApi.analyze)
   const createMt5 = useMutation(postTradeApi.createMt5Intake)
   const createScreenshot = useMutation(postTradeApi.createScreenshotDraft)
-  const createUploadUrl = useMutation(postTradeApi.createUploadUrl)
-  const addImage = useMutation(postTradeApi.addImage)
+  const createUploadUrl = useAction(postTradeApi.createUploadUrl)
+  const addImage = useAction(postTradeApi.addImage)
   const selectStrategy = useMutation(postTradeApi.selectStrategy)
   const saveDraft = useMutation(postTradeApi.saveDraft)
   const saveReviewDraft = useMutation(postTradeApi.saveReviewDraft)
@@ -49,8 +49,8 @@ export function useConvexPostTradeReviews(authenticated: boolean, accountId: str
     detail,
     createMt5Intake: (printId: string) => createMt5({ printId: printId as Id<'tradePrints'> }),
     createScreenshotDraft: (id: string) => createScreenshot({ accountId: id as Id<'tradingAccounts'> }),
-    createUploadUrl: (id: string) => createUploadUrl({ intakeId: id as PostTradeIntakeId }),
-    addImage: (input: { intakeId: string; reservationId: string; storageId: string; previewBase64: string }) => addImage({ intakeId: input.intakeId as PostTradeIntakeId, reservationId: input.reservationId as Id<'pendingPostTradeUploads'>, storageId: input.storageId as Id<'_storage'>, previewBase64: input.previewBase64 }),
+    createUploadUrl: (id: string, mimeType: 'image/png' | 'image/jpeg' | 'image/webp') => createUploadUrl({ intakeId: id as PostTradeIntakeId, mimeType }),
+    addImage: (input: { intakeId: string; reservationId: string; previewBase64: string }) => addImage({ intakeId: input.intakeId as PostTradeIntakeId, reservationId: input.reservationId as Id<'pendingPostTradeUploads'>, previewBase64: input.previewBase64 }),
     selectStrategy: (input: { intakeId: string; expectedRevision: number; strategyVersionId?: string }) => selectStrategy({ intakeId: input.intakeId as PostTradeIntakeId, expectedRevision: input.expectedRevision, strategyVersionId: input.strategyVersionId as Id<'strategyVersions'> | undefined }),
     saveDraft: (input: { intakeId: string; expectedRevision: number; draft: ScreenshotTradeDraft }) => saveDraft({ intakeId: input.intakeId as PostTradeIntakeId, expectedRevision: input.expectedRevision, draft: input.draft }),
     saveReviewDraft: (input: { intakeId: string; expectedRevision: number; analysisRunId: string; decision: 'accept' | 'dismiss'; reviewedSuggestions: PostTradeAnalysis }) => saveReviewDraft({ intakeId: input.intakeId as PostTradeIntakeId, expectedRevision: input.expectedRevision, analysisRunId: input.analysisRunId as Id<'postTradeAnalysisRuns'>, decision: input.decision, reviewedSuggestions: input.reviewedSuggestions }),
