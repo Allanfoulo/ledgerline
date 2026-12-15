@@ -2,7 +2,7 @@
 
 ## Status
 
-Implemented locally on `feature/r2-private-chart-images`. The change has not been synced to Convex or deployed. R2 credentials and bucket CORS are not configured in the development deployment, so an end-to-end upload and OpenRouter analysis have not yet been run.
+Implemented on `feature/r2-private-chart-images` and synced to the configured Convex development deployment. Production has not been changed. The development deployment has all four R2 variables; the account setting accepts either the bare Cloudflare account ID or its standard R2 S3 endpoint. A synthetic pre-market image completed the R2 upload and preview readback, and OpenRouter `openai/gpt-5.6-luna` returned a validated suggestion.
 
 ## Storage boundary
 
@@ -20,7 +20,7 @@ Create a private R2 bucket and an R2 API token scoped to that bucket with object
 
 | Variable | Value |
 | --- | --- |
-| `R2_ACCOUNT_ID` | Cloudflare account ID used by the S3 endpoint |
+| `R2_ACCOUNT_ID` | Cloudflare account ID, or the standard `https://<account-id>.r2.cloudflarestorage.com` endpoint |
 | `R2_BUCKET_NAME` | Private chart image bucket name |
 | `R2_ACCESS_KEY_ID` | Access key ID for the bucket-scoped R2 token |
 | `R2_SECRET_ACCESS_KEY` | Secret access key for that token |
@@ -35,7 +35,7 @@ Configure bucket CORS to allow browser uploads from the origins you actually use
       "http://127.0.0.1:5174",
       "http://localhost:5175",
       "http://127.0.0.1:5175",
-      "https://ledgerlinejournal.netlify.app"
+      "https://sideprint.netlify.app"
     ],
     "AllowedMethods": ["PUT"],
     "AllowedHeaders": ["Content-Type"],
@@ -48,4 +48,6 @@ Add the exact Netlify deploy-preview origin when testing a preview; do not rely 
 
 ## Verification still required
 
-After setting the development secrets and CORS origins, sync this branch to the configured development deployment, open the app on an allowed origin, upload one chart to a draft plan and one to a post-trade review, confirm both appear in the private preview, then explicitly run OpenRouter analysis with `openai/gpt-5.6-luna`. Verify the saved post-trade image remains visible in the resulting Trade Print. No production sync or deployment is implied by this document.
+Verified on the dev deployment with an authenticated API walkthrough: R2 CORS returned HTTP 204 and allowed `PUT` with `Content-Type` for `http://localhost:5174` and `https://sideprint.netlify.app`; the staging upload, server-side final copy, and owner-checked JPEG preview readback succeeded; OpenRouter returned one validated suggestion for the synthetic chart. The temporary image was removed and the draft's prior image count was restored.
+
+Still required: complete the post-trade screenshot upload and Trade Print preview in a browser, then verify the full visual flow on an allowed origin. Browser UI automation was unavailable during this run, so the verified upload path used authenticated Convex calls. No production sync or deployment is implied by this document.
