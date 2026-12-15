@@ -15,14 +15,15 @@ export type PrivateImage = {
 }
 
 function config(): R2Config {
-  const accountId = process.env.R2_ACCOUNT_ID?.trim()
+  const accountSetting = process.env.R2_ACCOUNT_ID?.trim()
   const bucket = process.env.R2_BUCKET_NAME?.trim()
   const accessKeyId = process.env.R2_ACCESS_KEY_ID?.trim()
   const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY?.trim()
-  if (!accountId || !bucket || !accessKeyId || !secretAccessKey) {
+  if (!accountSetting || !bucket || !accessKeyId || !secretAccessKey) {
     throw new Error('Private chart storage is not configured. Add the four R2 settings to the Convex backend environment.')
   }
-  if (!/^[a-z0-9-]+$/.test(accountId) || bucket.includes('/') || bucket.includes('..')) {
+  const accountId = parseAccountId(accountSetting)
+  if (bucket.includes('/') || bucket.includes('..')) {
     throw new Error('Private chart storage has an invalid R2 account or bucket setting.')
   }
   return {
@@ -30,6 +31,19 @@ function config(): R2Config {
     bucket,
     client: new AwsClient({ accessKeyId, secretAccessKey, service: 's3', region: 'auto' }),
   }
+}
+
+function parseAccountId(value: string) {
+  const normalized = value.trim().toLowerCase()
+  if (/^[a-f0-9]{32}$/.test(normalized)) return normalized
+  try {
+    const endpoint = new URL(normalized)
+    const match = endpoint.hostname.match(/^([a-f0-9]{32})\.r2\.cloudflarestorage\.com$/)
+    if (endpoint.protocol === 'https:' && !endpoint.username && !endpoint.password && !endpoint.port && (endpoint.pathname === '/' || endpoint.pathname === '') && !endpoint.search && !endpoint.hash && match) return match[1]
+  } catch {
+    // Fall through to the same configuration error for unsupported formats.
+  }
+  throw new Error('Private chart storage has an invalid R2 account or bucket setting.')
 }
 
 function encodedKey(key: string) {
@@ -103,10 +117,10 @@ export async function putPrivateImage(objectKey: string, contentType: string, by
   new Uint8Array(body).set(bytes)
   const response = await settings.client.fetch(objectUrl(settings, objectKey), {
     method: 'PUT',
-    headers: { 'Content-Type': contentType },
+    headers: { 'Content-Type': contentType, 'Content-Length': String(bytes.byteLength) },
     body,
   })
-  if (!response.ok) throw new Error('Private chart storage could not save the preview.')
+  if (!response.ok) throw new Error(`Private chart storage could not save an image (HTTP ${response.status}).`)
 }
 
 export async function deletePrivateImage(objectKey: string) {
