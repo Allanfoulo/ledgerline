@@ -151,13 +151,11 @@ export default function PostTradeReviewWorkspace({ authenticated, accountId, mod
     setUploadBusy(true); setError(''); setMessage('')
     try {
       const previewBase64 = await makePreview(file)
-      const reservation = await data.createUploadUrl(intakeId)
-      const response = await fetch(reservation.uploadUrl, { method: 'POST', headers: { 'Content-Type': file.type }, body: file })
+      const mimeType = file.type as 'image/png' | 'image/jpeg' | 'image/webp'
+      const reservation = await data.createUploadUrl(intakeId, mimeType)
+      const response = await fetch(reservation.uploadUrl, { method: 'PUT', headers: { 'Content-Type': mimeType }, body: file })
       if (!response.ok) throw new Error('The chart could not be uploaded. Check your connection and try again.')
-      const uploaded = await response.json() as { storageId?: string }
-      if (!uploaded.storageId) throw new Error('The chart upload did not return a storage reference.')
-      const attached = await data.addImage({ intakeId, reservationId: String(reservation.reservationId), storageId: uploaded.storageId, previewBase64 }) as { error?: string }
-      if (attached.error) throw new Error(attached.error)
+      await data.addImage({ intakeId, reservationId: String(reservation.reservationId), previewBase64 })
       setMessage('Chart saved to this review. The original image is kept as private evidence.')
     } catch (reason) { showError(reason) } finally { setUploadBusy(false) }
   }

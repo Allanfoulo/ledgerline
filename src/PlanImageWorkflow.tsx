@@ -58,8 +58,8 @@ export default function PlanImageWorkflow({ planId, revision, onRevisionChange, 
   const images = useQuery(imageApi.list, { planId: planId as Id<'executionPlans'> }) as ImageItem[] | undefined
   const context = useQuery(imageApi.draftContext, { planId: planId as Id<'executionPlans'> }) as { strategyVersionId: Id<'strategyVersions'> | null; strategyId: Id<'strategies'> | null; analysis: { id: Id<'planAnalysisRuns'>; imageId: Id<'planImages'>; provider: string; model: string; createdAt: number; suggestions: ChartAnalysisDraft; reviewState: string } | null } | null | undefined
   const strategies = useQuery(imageApi.strategyChoices, {}) as StrategyChoice[] | undefined
-  const createUploadUrl = useMutation(imageApi.createUploadUrl)
-  const attach = useMutation(imageApi.add)
+  const createUploadUrl = useAction(imageApi.createUploadUrl)
+  const attach = useAction(imageApi.add)
   const remove = useMutation(imageApi.remove)
   const setDraftContext = useMutation(imageApi.setDraftContext)
   const saveReviewDraft = useMutation(imageApi.saveReviewDraft)
@@ -102,12 +102,12 @@ export default function PlanImageWorkflow({ planId, revision, onRevisionChange, 
     setBusy(true); setError(''); setMessage('Preparing the private chart upload…')
     try {
       const previewBase64 = await makePreview(file)
-      const reservation = await createUploadUrl({ planId }) as { uploadUrl: string; reservationId: Id<'pendingPlanUploads'> }
-      const response = await fetch(reservation.uploadUrl, { method: 'POST', headers: { 'Content-Type': file.type }, body: file })
+      const mimeType = file.type as 'image/png' | 'image/jpeg' | 'image/webp'
+      const reservation = await createUploadUrl({ planId, mimeType }) as { uploadUrl: string; reservationId: Id<'pendingPlanUploads'> }
+      const response = await fetch(reservation.uploadUrl, { method: 'PUT', headers: { 'Content-Type': mimeType }, body: file })
       if (!response.ok) throw new Error('The chart could not be uploaded. Check your connection and try again.')
-      const result = await response.json() as { storageId: Id<'_storage'> }
-      const attached = await attach({ planId, reservationId: reservation.reservationId, storageId: result.storageId, previewBase64 }) as { imageId?: string; error?: string }
-      if (attached.error || !attached.imageId) throw new Error(attached.error ?? 'The chart could not be attached to this draft.')
+      const attached = await attach({ planId, reservationId: reservation.reservationId, previewBase64 }) as { imageId?: string }
+      if (!attached.imageId) throw new Error('The chart could not be attached to this draft.')
       setMessage('Original chart saved privately. A smaller preview is used inside the journal.')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'The chart could not be uploaded.')
@@ -209,7 +209,7 @@ export default function PlanImageWorkflow({ planId, revision, onRevisionChange, 
   return <section className="plan-images" aria-labelledby="plan-images-title">
     <div className="plan-image-heading"><div><h3 id="plan-images-title">{reviewMode ? 'Chart analysis review' : 'Chart evidence and extraction'}</h3><p>{reviewMode ? 'Inspect the uploaded chart and verify each extracted detail. Nothing is applied until you choose a handoff.' : 'Attach the original pre-market chart and optionally use a saved strategy version as context.'}</p></div></div>
     <div className="plan-image-controls">
-      <label>Choose chart image<input type="file" accept="image/png,image/jpeg,image/webp" disabled={busy} onChange={(event) => { void upload(event.target.files?.[0]); event.target.value = '' }}/><small>Original file stays in private Convex storage, up to 8 MB. A compressed preview is shown here.</small></label>
+      <label>Choose chart image<input type="file" accept="image/png,image/jpeg,image/webp" disabled={busy} onChange={(event) => { void upload(event.target.files?.[0]); event.target.value = '' }}/><small>Original file stays in private storage, up to 8 MB. A compressed preview is shown here.</small></label>
       <label>Strategy version for this analysis<select value={strategyVersionId} disabled={busy || !strategies || (reviewMode && !!pendingAnalysis)} onChange={(event) => { void chooseStrategy(event.target.value) }}><option value="">No strategy</option>{strategies?.map((choice) => <option key={choice.id} value={choice.id}>{choice.name} · v{choice.version}</option>)}</select><small>{reviewMode && pendingAnalysis ? 'This analysis is tied to the selected strategy version. Start a new analysis to use a different version.' : 'Choose an immutable version; signal labels are suggested only when the image supports them.'}</small></label>
       <label>Analysis provider<select value={providerId} disabled={busy} onChange={(event) => { const next = chartAnalysisProviderCatalog.find((item) => item.id === event.target.value); if (next) { setProviderId(next.id); setModelId(next.models[0].id) } }}>{chartAnalysisProviderCatalog.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
       <label>Model<select value={modelId} disabled={busy} onChange={(event) => setModelId(event.target.value)}>{provider.models.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>

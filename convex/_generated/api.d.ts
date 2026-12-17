@@ -31,6 +31,7 @@ import type * as postTradeValidators from "../postTradeValidators.js";
 import type * as printReviews from "../printReviews.js";
 import type * as prints from "../prints.js";
 import type * as providerKeys from "../providerKeys.js";
+import type * as r2Storage from "../r2Storage.js";
 import type * as reviewSummaryProviders from "../reviewSummaryProviders.js";
 import type * as samplePrices from "../samplePrices.js";
 import type * as secrets from "../secrets.js";
@@ -67,6 +68,7 @@ declare const fullApi: ApiFromModules<{
   printReviews: typeof printReviews;
   prints: typeof prints;
   providerKeys: typeof providerKeys;
+  r2Storage: typeof r2Storage;
   reviewSummaryProviders: typeof reviewSummaryProviders;
   samplePrices: typeof samplePrices;
   secrets: typeof secrets;

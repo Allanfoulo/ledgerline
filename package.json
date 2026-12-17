@@ -13,6 +13,7 @@
   "dependencies": {
     "@auth/core": "^0.41.3",
     "@convex-dev/auth": "^0.0.96",
+    "aws4fetch": "^1.0.20",
     "convex": "^1.49.0",
     "lightweight-charts": "^5.2.1",
     "lightweight-charts-drawing": "0.6.3",

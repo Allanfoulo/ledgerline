@@ -153,7 +153,7 @@ export const listPrints = query({ args: { accountId: v.id('tradingAccounts') }, 
   const account = await ctx.db.get(accountId)
   if (!account || !belongsTo(account.owner, user)) throw new Error('Account not found')
   const prints = await ctx.db.query('tradePrints').withIndex('by_owner_account', (q) => q.eq('owner', account.owner).eq('accountId', accountId)).collect()
-  return prints.map(({ tradeId, status, origin, timePrecision, capturedAt, sourceRetrievedAt, coverage, imageStorageId }) => ({ tradeId, status, origin, timePrecision, capturedAt, sourceRetrievedAt, coverage, imageAvailable: !!imageStorageId }))
+  return prints.map(({ tradeId, status, origin, timePrecision, capturedAt, sourceRetrievedAt, coverage, imageStorageId, imageObjectKey }) => ({ tradeId, status, origin, timePrecision, capturedAt, sourceRetrievedAt, coverage, imageAvailable: !!(imageStorageId || imageObjectKey) }))
 } })
 
 // Explicit, resumable pages only; old manual/CSV rows have no trustworthy MT5 source key.
