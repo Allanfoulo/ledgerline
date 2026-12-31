@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { attachExample, commitVersion, examples, removeExample, save, uploadExample, verifyExampleStrategy } from '../convex/strategies'
-import { add, createUploadUrl, draftContext, list, remove, setDraftContext, strategyChoices, versionEvidence } from '../convex/planImages'
+import { add, attachUpload, clearExpiredUpload, createUploadUrl, discardUpload, draftContext, findAttachedUpload, list, remove, reserveUpload, setDraftContext, strategyChoices, uploadContext, versionEvidence } from '../convex/planImages'
+import { withR2Mock } from './r2StorageMock'
 
 type Row = Record<string, any> & { _id: string; _table: string }
 
@@ -11,8 +12,9 @@ function mockContext(subject: string | null, seed: Array<{ table: string; id: st
   const files = new Map<string, Blob>()
   const metadata = new Map<string, { size: number; contentType: string }>()
   const deletedStorage: string[] = []
+  const scheduled: Array<{ at: number; args: Record<string, unknown> }> = []
   let nextId = 0
-  const ctx = {
+  const ctx: any = {
     auth: { getUserIdentity: async () => subject ? { subject } : null },
     db: {
       get: async (id: string) => rows.get(id) ?? null,
@@ -58,8 +60,19 @@ function mockContext(subject: string | null, seed: Array<{ table: string; id: st
       get: async (id: string) => files.get(id) ?? null,
       delete: async (id: string) => { deletedStorage.push(id); files.delete(id); metadata.delete(id) },
     },
+    scheduler: { runAt: async (at: number, _reference: unknown, args: Record<string, unknown>) => { scheduled.push({ at, args }) } },
   }
-  return { ctx, rows, files, metadata, deletedStorage }
+  ctx.runQuery = async (_reference: unknown, args: any) => {
+    if ('objectKey' in args) return (findAttachedUpload as any)._handler(ctx, args)
+    return (uploadContext as any)._handler(ctx, args)
+  }
+  ctx.runMutation = async (_reference: unknown, args: any) => {
+    if ('reservationId' in args && 'objectKey' in args) return (attachUpload as any)._handler(ctx, args)
+    if ('owner' in args && 'reservationId' in args) return (discardUpload as any)._handler(ctx, args)
+    if ('reservationId' in args) return (clearExpiredUpload as any)._handler(ctx, args)
+    return (reserveUpload as any)._handler(ctx, args)
+  }
+  return { ctx, rows, files, metadata, deletedStorage, scheduled }
 }
 
 function seedDraft() {
@@ -69,50 +82,57 @@ function seedDraft() {
 function validPng() { return new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]) }
 function validJpeg() { return new Uint8Array([0xff, 0xd8, 0xff, 0xd9]) }
 
-async function attachPng(ctx: any, files: Map<string, Blob>, metadata: Map<string, { size: number; contentType: string }>) {
-  const upload = await (createUploadUrl as any)._handler(ctx, { planId: 'plan-a' })
-  const storageId = 'original-png'
-  const original = new Blob([validPng()], { type: 'image/png' })
-  files.set(storageId, original)
-  metadata.set(storageId, { size: original.size, contentType: original.type })
+async function attachPng(ctx: any) {
+  const upload = await (createUploadUrl as any)._handler(ctx, { planId: 'plan-a', mimeType: 'image/png' })
+  await fetch(upload.uploadUrl, { method: 'PUT', headers: { 'Content-Type': 'image/png' }, body: validPng() })
   const previewBase64 = Buffer.from(validJpeg()).toString('base64')
-  return (add as any)._handler(ctx, { planId: 'plan-a', reservationId: upload.reservationId, storageId, previewBase64 })
+  return (add as any)._handler(ctx, { planId: 'plan-a', reservationId: upload.reservationId, previewBase64 })
 }
 
-test('private Convex upload flow validates owner, image type, size, and stores a separate preview', async () => {
-  const own = mockContext('user-a', seedDraft())
-  const attached = await attachPng(own.ctx, own.files, own.metadata)
-  assert.ok(attached.imageId)
-  const image = own.rows.get(attached.imageId)
-  assert.equal(image?.storageId, 'original-png')
-  assert.equal(image?.mimeType, 'image/png')
-  assert.equal(image?.size, validPng().length)
-  assert.notEqual(image?.previewStorageId, 'original-png')
-  const images = await (list as any)._handler(own.ctx, { planId: 'plan-a' })
-  assert.equal(images.length, 1)
-  assert.equal(images[0].size, validPng().length)
+test('private R2 plan upload stores the original and preview and remains owner-scoped', async () => {
+  await withR2Mock(async ({ objects }) => {
+    const own = mockContext('user-a', seedDraft())
+    const attached = await attachPng(own.ctx)
+    assert.ok(attached.imageId)
+    const image = own.rows.get(attached.imageId)
+    assert.equal(image?.owner, 'user-a')
+    assert.equal(image?.objectKey.endsWith('/original'), true)
+    assert.equal(image?.previewObjectKey.endsWith('/preview.jpg'), true)
+    assert.equal(image?.mimeType, 'image/png')
+    assert.equal(image?.size, validPng().length)
+    assert.equal(objects.size, 2)
+    const images = await (list as any)._handler(own.ctx, { planId: 'plan-a' })
+    assert.equal(images.length, 1)
+    assert.equal(images[0].size, validPng().length)
 
-  const foreign = mockContext('user-b', [...seedDraft(), { table: 'pendingPlanUploads', id: 'upload-a', value: { owner: 'user-a', planId: 'plan-a', createdAt: Date.now(), expiresAt: Date.now() + 60_000 } }])
-  foreign.rows.set('plan-a', own.rows.get('plan-a')!)
-  await assert.rejects(() => (add as any)._handler(foreign.ctx, { planId: 'plan-a', reservationId: 'upload-a', storageId: 'original-png', previewBase64: Buffer.from(validJpeg()).toString('base64') }), /reservation not found/)
-  await assert.rejects(() => (list as any)._handler(foreign.ctx, { planId: 'plan-a' }), /Plan not found/)
+    const foreign = mockContext('user-b', seedDraft())
+    foreign.rows.set('plan-a', own.rows.get('plan-a')!)
+    await assert.rejects(() => (createUploadUrl as any)._handler(foreign.ctx, { planId: 'plan-a', mimeType: 'image/png' }), /Draft plan not found/)
+    await assert.rejects(() => (list as any)._handler(foreign.ctx, { planId: 'plan-a' }), /Plan not found/)
+  })
 })
 
-test('invalid and oversized uploads are rejected and their reserved storage is discarded', async () => {
-  const state = mockContext('user-a', seedDraft())
-  const upload = await (createUploadUrl as any)._handler(state.ctx, { planId: 'plan-a' })
-  state.files.set('bad-file', new Blob(['not an image'], { type: 'image/png' }))
-  state.metadata.set('bad-file', { size: 12, contentType: 'image/png' })
-  const result = await (add as any)._handler(state.ctx, { planId: 'plan-a', reservationId: upload.reservationId, storageId: 'bad-file', previewBase64: Buffer.from(validJpeg()).toString('base64') })
-  assert.match(result.error, /not a supported image/)
-  assert.ok(state.deletedStorage.includes('bad-file'))
+test('invalid and oversized R2 plan uploads are rejected and their reserved objects are discarded', async () => {
+  await withR2Mock(async ({ objects }) => {
+    const state = mockContext('user-a', seedDraft())
+    const upload = await (createUploadUrl as any)._handler(state.ctx, { planId: 'plan-a', mimeType: 'image/png' })
+    await fetch(upload.uploadUrl, { method: 'PUT', headers: { 'Content-Type': 'image/png' }, body: new TextEncoder().encode('not an image') })
+    await assert.rejects(
+      () => (add as any)._handler(state.ctx, { planId: 'plan-a', reservationId: upload.reservationId, previewBase64: Buffer.from(validJpeg()).toString('base64') }),
+      /not a supported image/,
+    )
+    assert.equal(state.rows.has(upload.reservationId), false)
+    assert.equal(objects.size, 0)
 
-  const tooLargeUpload = await (createUploadUrl as any)._handler(state.ctx, { planId: 'plan-a' })
-  state.files.set('large-file', new Blob([new Uint8Array(1)]))
-  state.metadata.set('large-file', { size: 9 * 1024 * 1024, contentType: 'image/png' })
-  const oversized = await (add as any)._handler(state.ctx, { planId: 'plan-a', reservationId: tooLargeUpload.reservationId, storageId: 'large-file', previewBase64: Buffer.from(validJpeg()).toString('base64') })
-  assert.match(oversized.error, /smaller than 8 MB/)
-  assert.ok(state.deletedStorage.includes('large-file'))
+    const tooLargeUpload = await (createUploadUrl as any)._handler(state.ctx, { planId: 'plan-a', mimeType: 'image/png' })
+    await fetch(tooLargeUpload.uploadUrl, { method: 'PUT', headers: { 'Content-Type': 'image/png' }, body: new Uint8Array(8 * 1024 * 1024 + 1) })
+    await assert.rejects(
+      () => (add as any)._handler(state.ctx, { planId: 'plan-a', reservationId: tooLargeUpload.reservationId, previewBase64: Buffer.from(validJpeg()).toString('base64') }),
+      /invalid image size/,
+    )
+    assert.equal(state.rows.has(tooLargeUpload.reservationId), false)
+    assert.equal(objects.size, 0)
+  })
 })
 
 test('strategy choices are owner-scoped and draft evidence changes use an optimistic revision', async () => {
