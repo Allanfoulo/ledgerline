@@ -61,3 +61,7 @@ Automated R2 regressions were added under `tests/`: the post-trade suite covers 
 On 2026-12-15, one OpenRouter chart-analysis request using `openai/gpt-5.6-luna` ran against that synthetic draft with “No strategy” selected. It recorded 1,673 tokens and returned no entry, exit or signal markers, and no strategy signal observations. The result remains in “Needs review”; it was not accepted, and no execution fills or trade confirmation were saved. The screenshot-only draft remains unconfirmed for inspection.
 
 Still unverified: the Test account has no closed MT5 Trade Prints available, so an MT5-linked screenshot attachment and the resulting Trade Print preview could not be exercised. The Netlify Drop remains separate from the production site; no production sync or deploy occurred.
+
+## M5-based release review (2026-12-31)
+
+The R2 changes were applied to the reviewed M5 branch. The combined `npm test` suite passes 83/83, app and Node TypeScript no-emit checks pass, and the Vite production build passes with the existing chunk advisories. The combined branch has not been synced to Convex or deployed. Authenticated visual review remains pending because this session has no available browser surface.
