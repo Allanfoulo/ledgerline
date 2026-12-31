@@ -2,7 +2,7 @@ import { useMutation, useQuery } from 'convex/react'
 import { api } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import type { ExecutionPlanContent } from '../domain/executionPlan'
-import type { NoTradeReviewContent, PrintReviewContent } from '../domain/printReview'
+import type { NoTradeReviewContent, PrintReviewContent, WeeklyAdherenceSummary } from '../domain/printReview'
 
 const printReviewsApi = api.printReviews
 
@@ -10,7 +10,7 @@ type ReviewVersion = { id: string; version: number; content: PrintReviewContent;
 type ReviewRecord = { id: string; targetKind: 'trade_print' | 'no_trade_plan'; status: 'draft' | 'complete'; revision: number; versions: ReviewVersion[] }
 
 export type TradeReviewWorkspace = {
-  print: { id: string; accountId: string; origin: 'mt5'; status: 'pending_chart' | 'pending_capture' | 'captured' | 'needs_data' | 'failed'; timePrecision: 'minute'; createdAt: number; sourceRetrievedAt?: number; capturedAt?: number; coverage?: 'complete' | 'partial' }
+  print: { id: string; accountId: string; origin: 'mt5' | 'screenshot'; status: 'pending_chart' | 'pending_capture' | 'captured' | 'needs_data' | 'failed' | 'user_uploaded'; timePrecision: 'minute'; createdAt: number; sourceRetrievedAt?: number; capturedAt?: number; coverage?: 'complete' | 'partial' }
   account: { id: string; name: string }
   trade: { id: string; date: string; exitDate?: string; pair: 'EUR/USD' | 'GBP/USD' | 'AUD/USD' | 'XAU/USD'; side: 'Long' | 'Short'; lots: number; entry: number; exit: number; entryTime: string; exitTime: string; commission: number; swap: number; setup: string; brokerSymbol?: string; executions: Array<{ date?: string; time: string; action: 'Buy' | 'Sell'; price: number; lots: number }> }
   decision: { id: string; version: number; decision: 'linked' | 'no_pretrade_plan' | 'unlinked'; planId?: string; planVersionId?: string; reason?: string; createdAt: number } | null
@@ -24,9 +24,12 @@ export type NoTradeReviewWorkspace = {
   review: ReviewRecord | null
 }
 
+export type WeeklyPrintProgress = { weekStart: string; weekEnd: string; eligible: number; reviewed: number; adherence: WeeklyAdherenceSummary }
+
 export function useConvexPrintReviews(authenticated: boolean, accountId: string | undefined, printId: string | null, planId: string | null) {
   const account = accountId ? { accountId: accountId as Id<'tradingAccounts'> } : {}
   const queue = useQuery(printReviewsApi.queue, authenticated ? account : 'skip')
+  const weeklyProgress = useQuery(printReviewsApi.weeklyProgress, authenticated ? account : 'skip') as WeeklyPrintProgress | undefined
   const tradeWorkspace = useQuery(printReviewsApi.tradeWorkspace, authenticated && printId ? { printId: printId as Id<'tradePrints'> } : 'skip')
   const noTradeWorkspace = useQuery(printReviewsApi.noTradeWorkspace, authenticated && planId ? { planId: planId as Id<'executionPlans'> } : 'skip')
 
@@ -38,6 +41,7 @@ export function useConvexPrintReviews(authenticated: boolean, accountId: string 
 
   return {
     queue,
+    weeklyProgress,
     tradeWorkspace,
     noTradeWorkspace,
     linkPlan: (input: { printId: string; planId: string; planVersionId: string; reason?: string }) => link({ printId: input.printId as Id<'tradePrints'>, planId: input.planId as Id<'executionPlans'>, planVersionId: input.planVersionId as Id<'executionPlanVersions'>, reason: input.reason }),

@@ -21,6 +21,24 @@ export type NoTradeReviewContent = {
 
 export type PrintReviewContent = TradePrintReviewContent | NoTradeReviewContent
 
+export type WeeklyAdherenceCounts = Record<ReviewAdherence, number> & { answered: number }
+export type WeeklyAdherenceSummary = { entry: WeeklyAdherenceCounts; exit: WeeklyAdherenceCounts; risk: WeeklyAdherenceCounts }
+
+function countAdherence(values: ReviewAdherence[]): WeeklyAdherenceCounts {
+  const counts: WeeklyAdherenceCounts = { unanswered: 0, followed: 0, deviated: 0, uncertain: 0, not_applicable: 0, answered: 0 }
+  for (const value of values) counts[value] += 1
+  counts.answered = counts.followed + counts.deviated + counts.uncertain
+  return counts
+}
+
+export function summarizeWeeklyAdherence(reviews: TradePrintReviewContent[]): WeeklyAdherenceSummary {
+  return {
+    entry: countAdherence(reviews.map((review) => review.entryAdherence)),
+    exit: countAdherence(reviews.map((review) => review.exitAdherence)),
+    risk: countAdherence(reviews.map((review) => review.riskAdherence)),
+  }
+}
+
 export type TimingLabel = 'before_entry_minute' | 'timing_uncertain' | 'after_entry_minute' | 'unknown'
 
 export type CandidatePrint = {

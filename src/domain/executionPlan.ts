@@ -79,3 +79,10 @@ export function validateExecutionPlan(content: ExecutionPlanContent): string[] {
   }
   return errors
 }
+
+export function validateExecutionPlanDraftBounds(content: ExecutionPlanContent): string[] {
+  const errors: string[] = []
+  if (content.title.length > 120 || content.instrument.length > 32 || content.timeframe.length > 24 || content.thesis.length > 2000 || content.context.length > 1000 || content.confirmations.length > 20 || content.invalidationCondition.length > 1000 || content.invalidationAction.length > 500 || content.entryConditions.length > 1000 || content.managementPlan.length > 1000 || content.exitRationale.length > 1000 || content.abortConditions.length > 1000 || content.positionSizeNote.length > 500 || content.confirmations.some((item) => item.condition.length > 280 || (item.threshold?.length ?? 0) > 120 || (item.timeframe?.length ?? 0) > 24 || (item.sourceReference?.length ?? 0) > 500)) errors.push('Some draft fields are too long.')
+  if (content.confirmations.some((item) => item.source === 'verified')) errors.push('Verified confirmations need a linked evidence source, which is not available in this milestone.')
+  return errors
+}

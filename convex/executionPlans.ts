@@ -3,7 +3,9 @@ import { mutation, query } from './_generated/server'
 import type { MutationCtx, QueryCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
 import { belongsTo, requireOwner } from './identity'
-import { planContent } from './planValidators'
+import { chartAnalysisSuggestions, planContent } from './planValidators'
+import { parseChartAnalysis as parseReviewSuggestions } from '../src/domain/chartAnalysis'
+import { validateExecutionPlanDraftBounds } from '../src/domain/executionPlan'
 type Content = Infer<typeof planContent>
 type PlanId = Id<'executionPlans'>
 
@@ -60,37 +62,53 @@ function requireValid(content: Content) {
 }
 
 function requireDraftBounds(content: Content) {
-  if (content.title.length > 120 || content.instrument.length > 32 || content.timeframe.length > 24 || content.thesis.length > 2000 || content.context.length > 1000 || content.confirmations.length > 20 || content.invalidationCondition.length > 1000 || content.invalidationAction.length > 500 || content.entryConditions.length > 1000 || content.managementPlan.length > 1000 || content.exitRationale.length > 1000 || content.abortConditions.length > 1000 || content.positionSizeNote.length > 500 || content.confirmations.some((item) => item.condition.length > 280 || (item.threshold?.length ?? 0) > 120 || (item.timeframe?.length ?? 0) > 24 || (item.sourceReference?.length ?? 0) > 500)) throw new Error('Some draft fields are too long.')
-  if (content.confirmations.some((item) => item.source === 'verified')) throw new Error('Verified confirmations need a linked evidence source, which is not available in this milestone.')
+  const errors = validateExecutionPlanDraftBounds(content as import('../src/domain/executionPlan').ExecutionPlanContent)
+  if (errors.length) throw new Error(errors.join(' '))
 }
 
-export const list = query({ args: {}, handler: async (ctx) => {
+export const list = query({ args: { accountId: v.optional(v.id('tradingAccounts')), workflowStage: v.optional(v.union(v.literal('ai_review'), v.literal('pre_market'))) }, handler: async (ctx, { accountId, workflowStage }) => {
   const owner = await requireOwner(ctx)
+  await assertAccountOwner(ctx, accountId, owner)
   const plans = (await ctx.db.query('executionPlans').withIndex('by_owner', (q) => q.gte('owner', owner).lt('owner', `${owner}}`)).collect()).filter((plan) => belongsTo(plan.owner, owner))
   const visible = []
   for (const plan of plans) {
+    if (accountId && plan.accountId !== accountId) continue
+    if (workflowStage && (plan.workflowStage ?? 'pre_market') !== workflowStage) continue
     if (plan.accountId) {
       const account = await ctx.db.get(plan.accountId)
       if (!account || !belongsTo(account.owner, owner)) continue
     }
     visible.push(plan)
   }
-  return visible.sort((a, b) => b.updatedAt - a.updatedAt).map(({ _id, accountId, title, status, revision, latestVersionId, createdAt, updatedAt, closedAt, closeReason }) => ({ id: _id, accountId, title, status, revision, latestVersionId, createdAt, updatedAt, closedAt, closeReason }))
+  return visible.sort((a, b) => b.updatedAt - a.updatedAt).map(({ _id, accountId, workflowStage, title, status, revision, latestVersionId, createdAt, updatedAt, closedAt, closeReason }) => ({ id: _id, accountId, workflowStage: workflowStage ?? 'pre_market', title, status, revision, latestVersionId, createdAt, updatedAt, closedAt, closeReason }))
 } })
 
 export const get = query({ args: { planId: v.id('executionPlans') }, handler: async (ctx, { planId }) => {
   const owner = await requireOwner(ctx)
   const plan = await ownedPlan(ctx, planId, owner)
   const versions = (await ctx.db.query('executionPlanVersions').withIndex('by_plan', (q) => q.eq('planId', planId)).collect()).filter((version) => belongsTo(version.owner, owner)).sort((a, b) => a.version - b.version)
-  return { id: plan._id, accountId: plan.accountId, title: plan.title, status: plan.status, draft: plan.draft, revision: plan.revision, latestVersionId: plan.latestVersionId, createdAt: plan.createdAt, updatedAt: plan.updatedAt, closedAt: plan.closedAt, closeReason: plan.closeReason, versions: versions.map(({ _id, version, content, committedAt, kind, reason, previousVersionId }) => ({ id: _id, version, content, committedAt, kind, reason, previousVersionId })) }
+  return { id: plan._id, accountId: plan.accountId, workflowStage: plan.workflowStage ?? 'pre_market', title: plan.title, status: plan.status, draft: plan.draft, revision: plan.revision, latestVersionId: plan.latestVersionId, createdAt: plan.createdAt, updatedAt: plan.updatedAt, closedAt: plan.closedAt, closeReason: plan.closeReason, versions: versions.map(({ _id, version, content, committedAt, kind, reason, previousVersionId }) => ({ id: _id, version, content, committedAt, kind, reason, previousVersionId })) }
 } })
 
-export const createDraft = mutation({ args: { accountId: v.optional(v.id('tradingAccounts')), content: planContent }, handler: async (ctx, { accountId, content }) => {
+export const versionsForAccount = query({ args: { accountId: v.id('tradingAccounts') }, handler: async (ctx, { accountId }) => {
   const owner = await requireOwner(ctx)
   await assertAccountOwner(ctx, accountId, owner)
+  const plans = (await ctx.db.query('executionPlans').withIndex('by_owner', (q) => q.gte('owner', owner).lt('owner', `${owner}}`)).collect()).filter((plan) => belongsTo(plan.owner, owner) && plan.accountId === accountId && plan.status === 'committed')
+  const rows = []
+  for (const plan of plans) {
+    const versions = await ctx.db.query('executionPlanVersions').withIndex('by_plan', (q) => q.eq('planId', plan._id)).collect()
+    for (const version of versions) if (belongsTo(version.owner, owner) && version.accountId === accountId) rows.push({ planId: plan._id, planTitle: plan.title, planVersionId: version._id, version: version.version, content: version.content, committedAt: version.committedAt })
+  }
+  return rows.sort((a, b) => b.committedAt - a.committedAt)
+} })
+
+export const createDraft = mutation({ args: { accountId: v.optional(v.id('tradingAccounts')), workflowStage: v.optional(v.union(v.literal('ai_review'), v.literal('pre_market'))), content: planContent }, handler: async (ctx, { accountId, workflowStage, content }) => {
+  const owner = await requireOwner(ctx)
+  await assertAccountOwner(ctx, accountId, owner)
+  if (workflowStage === 'ai_review' && !accountId) throw new Error('Chart review drafts must belong to a selected account.')
   requireDraftBounds(content)
   const now = Date.now()
-  return await ctx.db.insert('executionPlans', { owner, accountId, title: content.title.trim().slice(0, 120) || 'Untitled plan', status: 'draft', draft: content, revision: 0, createdAt: now, updatedAt: now })
+  return await ctx.db.insert('executionPlans', { owner, accountId, workflowStage: workflowStage ?? 'pre_market', title: content.title.trim().slice(0, 120) || 'Untitled plan', status: 'draft', draft: content, revision: 0, createdAt: now, updatedAt: now })
 } })
 
 export const saveDraft = mutation({ args: { planId: v.id('executionPlans'), expectedRevision: v.number(), content: planContent }, handler: async (ctx, { planId, expectedRevision, content }) => {
@@ -103,10 +121,33 @@ export const saveDraft = mutation({ args: { planId: v.id('executionPlans'), expe
   await ctx.db.patch(planId, { title: content.title.trim().slice(0, 120) || 'Untitled plan', draft: content, revision: plan.revision + 1, updatedAt: Date.now() })
 } })
 
+export const handoffReview = mutation({ args: {
+  planId: v.id('executionPlans'), accountId: v.id('tradingAccounts'), analysisRunId: v.id('planAnalysisRuns'), expectedRevision: v.number(),
+  reviewedSuggestions: chartAnalysisSuggestions, content: planContent,
+}, handler: async (ctx, { planId, accountId, analysisRunId, expectedRevision, reviewedSuggestions, content }) => {
+  const owner = await requireOwner(ctx)
+  const plan = await ownedPlan(ctx, planId, owner)
+  await assertAccountOwner(ctx, accountId, owner)
+  if (plan.status !== 'draft' || (plan.workflowStage ?? 'pre_market') !== 'ai_review') throw new Error('This chart review is no longer available for handoff.')
+  if (plan.accountId && plan.accountId !== accountId) throw new Error('This review belongs to a different account.')
+  if (plan.revision !== expectedRevision) throw new Error('This review changed in another session. Reload it before continuing.')
+  const selection = await ctx.db.query('planStrategySelections').withIndex('by_plan', (q) => q.eq('planId', planId)).unique()
+  if (!selection || !belongsTo(selection.owner, owner) || selection.analysisRunId !== analysisRunId) throw new Error('The selected chart analysis has changed. Reload the review.')
+  const analysis = await ctx.db.get(analysisRunId)
+  if (!analysis || analysis.planId !== planId || !belongsTo(analysis.owner, owner) || (analysis.reviewState ?? 'accepted') !== 'needs_review') throw new Error('This analysis is no longer awaiting review.')
+  const parsedSuggestions = parseReviewSuggestions(reviewedSuggestions)
+  requireDraftBounds(content)
+  const now = Date.now()
+  await ctx.db.patch(analysisRunId, { reviewedSuggestions: parsedSuggestions, reviewState: 'accepted', reviewedAt: now })
+  await ctx.db.patch(planId, { accountId, workflowStage: 'pre_market', title: content.title.trim().slice(0, 120) || plan.title, draft: content, revision: plan.revision + 1, updatedAt: now })
+  return { revision: plan.revision + 1 }
+} })
+
 export const commit = mutation({ args: { planId: v.id('executionPlans'), expectedRevision: v.number(), content: planContent }, handler: async (ctx, { planId, expectedRevision, content }) => {
   const owner = await requireOwner(ctx)
   const plan = await ownedPlan(ctx, planId, owner)
   if (plan.status !== 'draft') throw new Error('This draft has already been committed.')
+  if ((plan.workflowStage ?? 'pre_market') !== 'pre_market') throw new Error('Move the chart review into Pre-market before committing a plan version.')
   if (plan.revision !== expectedRevision) throw new Error('This draft changed in another session. Reload it before committing.')
   await assertAccountOwner(ctx, plan.accountId, owner)
   requireValid(content)
@@ -131,7 +172,7 @@ export const commit = mutation({ args: { planId: v.id('executionPlans'), expecte
 export const revise = mutation({ args: { planId: v.id('executionPlans'), expectedVersion: v.number(), reason: v.string(), content: planContent }, handler: async (ctx, { planId, expectedVersion, reason, content }) => {
   const owner = await requireOwner(ctx)
   const plan = await ownedPlan(ctx, planId, owner)
-  if (plan.status !== 'committed' || !plan.latestVersionId) throw new Error('Only an active committed plan can be revised.')
+  if ((plan.workflowStage ?? 'pre_market') !== 'pre_market' || plan.status !== 'committed' || !plan.latestVersionId) throw new Error('Only an active committed plan can be revised.')
   if (!reason.trim() || reason.trim().length > 500) throw new Error('Add a revision reason (up to 500 characters).')
   const previous = await ctx.db.get(plan.latestVersionId)
   if (!previous || !belongsTo(previous.owner, owner)) throw new Error('Latest plan version not found')

@@ -1,4 +1,5 @@
-export type Side = 'Long' | 'Short'
+import type { Side } from './domain/trade'
+export type { Side } from './domain/trade'
 
 export type Execution = {
   date?: string
@@ -10,9 +11,10 @@ export type Execution = {
 
 export type Trade = {
   brokerSymbol?: string
+  manualPosition?: boolean
   source?: 'sample' | 'real'
   historicalAligned?: boolean
-  printStatus?: 'pending_chart' | 'pending_capture' | 'captured' | 'needs_data' | 'failed'
+  printStatus?: 'pending_chart' | 'pending_capture' | 'captured' | 'needs_data' | 'failed' | 'user_uploaded'
   executionSource?: 'recorded' | 'derived'
   id: string
   date: string

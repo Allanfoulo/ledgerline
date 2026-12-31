@@ -109,7 +109,7 @@ export const storePrintCandles = internalMutation({ args: { hash: v.string(), br
   const job = await ctx.db.get(args.jobId)
   if (!account || account.owner !== token.owner || account.brokerKey !== args.brokerKey || !job || job.owner !== token.owner || job.accountId !== token.accountId || job.status !== 'acquiring' || job.leaseToken !== args.leaseToken || (job.leaseUntil ?? 0) <= Date.now()) throw new Error('Unauthorized')
   const trade = await ctx.db.get(job.tradeId)
-  if (!trade || trade.sourceKey !== args.sourceKey || trade.brokerSymbol !== args.symbol) throw new Error('Invalid print source')
+  if (!trade || trade.state === 'open' || trade.exit === undefined || !trade.exitTime || trade.sourceKey !== args.sourceKey || trade.brokerSymbol !== args.symbol) throw new Error('Invalid print source')
   if (args.quality === 'unavailable' || !args.candles.length) {
     await ctx.db.patch(job._id, { status: 'needs_data', leaseToken: undefined, leaseUntil: undefined, errorCode: 'mt5_history_unavailable' })
     await ctx.db.patch(job.printId, { status: 'needs_data' })

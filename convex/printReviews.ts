@@ -4,7 +4,7 @@ import { mutation, query } from './_generated/server'
 import type { MutationCtx, QueryCtx } from './_generated/server'
 import type { Doc, Id } from './_generated/dataModel'
 import { belongsTo, requireOwner } from './identity'
-import { classifyPlanTiming, orderReviewQueue, previousUtcWeekStart, rankPlanCandidates, validatePrintReview, type CandidatePlan, type PrintReviewContent, type RankedPlanCandidate, type ReviewQueueItem } from '../src/domain/printReview'
+import { classifyPlanTiming, orderReviewQueue, previousUtcWeekStart, rankPlanCandidates, summarizeWeeklyAdherence, validatePrintReview, type CandidatePlan, type PrintReviewContent, type RankedPlanCandidate, type ReviewQueueItem, type TradePrintReviewContent } from '../src/domain/printReview'
 
 const adherence = v.union(v.literal('unanswered'), v.literal('followed'), v.literal('deviated'), v.literal('uncertain'), v.literal('not_applicable'))
 const reviewContent = v.union(
@@ -23,13 +23,14 @@ type PlanDecisionDoc = Doc<'printPlanDecisions'>
 type PrintReviewDoc = Doc<'printReviews'>
 type ReviewVersionDoc = Doc<'printReviewVersions'>
 type QueueActionDoc = Doc<'reviewQueueActionStates'>
+type ClosedTradeDoc = Doc<'journalTrades'> & { exit: number; exitTime: string }
 
 async function ownedPrint(ctx: Ctx, printId: PrintId, owner: string) {
   const print = await ctx.db.get(printId)
   const trade = print ? await ctx.db.get(print.tradeId) : null
   const account = print ? await ctx.db.get(print.accountId) : null
-  if (!print || !trade || !account || print.origin !== 'mt5' || trade.accountId !== print.accountId || !belongsTo(print.owner, owner) || !belongsTo(trade.owner, owner) || !belongsTo(account.owner, owner)) throw new Error('Trade Print not found')
-  return { print, trade, account }
+  if (!print || !trade || !account || (print.origin !== 'mt5' && print.origin !== 'screenshot') || trade.state === 'open' || trade.exit === undefined || !trade.exitTime || trade.accountId !== print.accountId || !belongsTo(print.owner, owner) || !belongsTo(trade.owner, owner) || !belongsTo(account.owner, owner)) throw new Error('Trade Print not found')
+  return { print, trade: trade as ClosedTradeDoc, account }
 }
 
 async function ownedPlan(ctx: Ctx, planId: PlanId, owner: string) {
@@ -165,7 +166,7 @@ async function buildQueueItems(ctx: Ctx, owner: string, selectedAccountId?: Acco
       ctx.db.query('printReviews').withIndex('by_owner_account', (q) => q.eq('owner', account.owner).eq('accountId', account._id)).collect() as Promise<PrintReviewDoc[]>,
       ctx.db.query('reviewQueueActionStates').withIndex('by_owner_account', (q) => q.eq('owner', account.owner).eq('accountId', account._id)).collect() as Promise<QueueActionDoc[]>,
     ])
-    const safePrints = prints.filter((row) => row.origin === 'mt5' && belongsTo(row.owner, owner))
+    const safePrints = prints.filter((row) => (row.origin === 'mt5' || row.origin === 'screenshot') && belongsTo(row.owner, owner))
     const safeDecisions = decisions.filter((row) => belongsTo(row.owner, owner))
     const safeReviews = reviews.filter((row) => belongsTo(row.owner, owner))
     const safeActions = actions.filter((row) => belongsTo(row.owner, owner))
@@ -191,7 +192,7 @@ async function buildQueueItems(ctx: Ctx, owner: string, selectedAccountId?: Acco
         allItems.push({ itemKey: `link:${printKey}`, issueFingerprint: candidateFingerprint, kind: 'link_decision', priority: 1, occurredAt: print.createdAt, targetId: printKey, accountId: String(account._id), accountName: account.name, title: `${trade.pair} · ${trade.side === 'Long' ? 'Buy' : 'Sell'}`, rationale: `${ranked.length} committed plan version${ranked.length === 1 ? '' : 's'} may match. Confirm a link or record no pre-trade plan.`, printId: printKey, tradeId: String(trade._id), candidateCount: ranked.length })
       }
       if (!review || review.status !== 'complete') {
-        allItems.push({ itemKey: `review:print:${printKey}`, issueFingerprint: String(review?.revision ?? 0), kind: 'print_review', priority: 2, occurredAt: print.createdAt, targetId: printKey, accountId: String(account._id), accountName: account.name, title: `${trade.pair} · ${trade.side === 'Long' ? 'Buy' : 'Sell'}`, rationale: decision?.decision === 'no_pretrade_plan' ? 'Retrospective review is unfinished.' : decision?.decision === 'linked' ? 'Plan-versus-execution review is unfinished.' : 'Review this imported trade and record your observations.', printId: printKey, tradeId: String(trade._id) })
+        allItems.push({ itemKey: `review:print:${printKey}`, issueFingerprint: String(review?.revision ?? 0), kind: 'print_review', priority: 2, occurredAt: print.createdAt, targetId: printKey, accountId: String(account._id), accountName: account.name, title: `${trade.pair} · ${trade.side === 'Long' ? 'Buy' : 'Sell'}`, rationale: decision?.decision === 'no_pretrade_plan' ? 'Retrospective review is unfinished.' : decision?.decision === 'linked' ? 'Plan-versus-execution review is unfinished.' : print.origin === 'mt5' ? 'Review this MT5-imported trade and record your observations.' : 'Review this user-confirmed screenshot trade and record your observations.', printId: printKey, tradeId: String(trade._id) })
       }
       if (review?.status === 'complete' && reviewVersion?.content.kind === 'trade' && [reviewVersion.content.entryAdherence, reviewVersion.content.exitAdherence, reviewVersion.content.riskAdherence].includes('deviated')) {
         allItems.push({ itemKey: `deviation:${String(review._id)}`, issueFingerprint: String(reviewVersion._id), kind: 'deviation_follow_up', priority: 3, occurredAt: reviewVersion.createdAt, targetId: String(review._id), accountId: String(account._id), accountName: account.name, title: `${trade.pair} rule deviation`, rationale: 'You reported a deviation. Acknowledge it or add a reason to revisit it.', printId: printKey, tradeId: String(trade._id) })
@@ -202,7 +203,7 @@ async function buildQueueItems(ctx: Ctx, owner: string, selectedAccountId?: Acco
       const entryAt = Date.parse(`${trade.date}T${trade.entryTime}:00.000Z`)
       if (Number.isFinite(entryAt) && entryAt >= previousWeekStart && entryAt < previousWeekEnd) {
         const weekKey = `${String(account._id)}:${previousWeek}`
-        allItems.push({ itemKey: `weekly:${weekKey}`, issueFingerprint: previousWeek, kind: 'weekly_review', priority: 6, occurredAt: previousWeekEnd, targetId: weekKey, accountId: String(account._id), accountName: account.name, title: `Review week of ${previousWeek}`, rationale: 'Look back on the MT5 trades from the previous UTC week.', weekStart: previousWeek })
+        allItems.push({ itemKey: `weekly:${weekKey}`, issueFingerprint: previousWeek, kind: 'weekly_review', priority: 6, occurredAt: previousWeekEnd, targetId: weekKey, accountId: String(account._id), accountName: account.name, title: `Review week of ${previousWeek}`, rationale: 'Look back on the real trades from the previous UTC week.', weekStart: previousWeek })
       }
     }
     for (const plan of plans.filter((row) => row.status === 'draft' && row.accountId === account._id)) {
@@ -250,6 +251,44 @@ export const queue = query({ args: { accountId: v.optional(v.id('tradingAccounts
   const owner = await requireOwner(ctx)
   const { items, totalActionable } = await buildQueueItems(ctx, owner, accountId)
   return { items, totalActionable }
+} })
+
+export const weeklyProgress = query({ args: { accountId: v.optional(v.id('tradingAccounts')) }, handler: async (ctx, { accountId }) => {
+  const owner = await requireOwner(ctx)
+  const allAccounts = await allOwnedAccounts(ctx, owner)
+  if (accountId && !allAccounts.some((account) => account._id === accountId)) throw new Error('Account not found')
+  const accounts = accountId ? allAccounts.filter((account) => account._id === accountId) : allAccounts
+  const weekStart = previousUtcWeekStart(Date.now())
+  const start = Date.parse(`${weekStart}T00:00:00.000Z`)
+  const end = start + 7 * 24 * 60 * 60 * 1000
+  const eligiblePrints = new Set<string>()
+  const completedReviews: TradePrintReviewContent[] = []
+  for (const account of accounts) {
+    const [prints, trades, reviews] = await Promise.all([
+      ctx.db.query('tradePrints').withIndex('by_owner_account', (q) => q.eq('owner', owner).eq('accountId', account._id)).collect(),
+      ctx.db.query('journalTrades').withIndex('by_owner_account', (q) => q.eq('owner', owner).eq('accountId', account._id)).collect(),
+      ctx.db.query('printReviews').withIndex('by_owner_account', (q) => q.eq('owner', owner).eq('accountId', account._id)).collect() as Promise<PrintReviewDoc[]>,
+    ])
+    const tradeById = new Map(trades.filter((trade) => belongsTo(trade.owner, owner) && trade.accountId === account._id && trade.state !== 'open' && trade.exit !== undefined && !!trade.exitTime).map((trade) => [String(trade._id), trade]))
+    const reviewByPrint = new Map(reviews.filter((review) => review.targetKind === 'trade_print' && review.printId && belongsTo(review.owner, owner)).map((review) => [String(review.printId), review]))
+    for (const print of prints) {
+      if (print.origin !== 'mt5' && print.origin !== 'screenshot' || !belongsTo(print.owner, owner) || print.accountId !== account._id) continue
+      const trade = tradeById.get(String(print.tradeId))
+      if (!trade) continue
+      const enteredAt = Date.parse(`${trade.date}T${trade.entryTime}:00.000Z`)
+      if (!Number.isFinite(enteredAt) || enteredAt < start || enteredAt >= end) continue
+      const key = String(print._id)
+      if (eligiblePrints.has(key)) continue
+      eligiblePrints.add(key)
+      const review = reviewByPrint.get(key)
+      if (!review || review.status !== 'complete' || !review.latestVersionId) continue
+      const version = await ctx.db.get(review.latestVersionId)
+      if (!version || version.reviewId !== review._id || version.status !== 'complete' || !belongsTo(version.owner, owner) || version.content.kind !== 'trade') continue
+      completedReviews.push(version.content)
+    }
+  }
+  const weekEnd = new Date(end).toISOString().slice(0, 10)
+  return { weekStart, weekEnd, eligible: eligiblePrints.size, reviewed: completedReviews.length, adherence: summarizeWeeklyAdherence(completedReviews) }
 } })
 
 export const tradeWorkspace = query({ args: { printId: v.id('tradePrints') }, handler: async (ctx, { printId }) => {

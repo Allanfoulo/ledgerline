@@ -1,11 +1,12 @@
 import { v } from 'convex/values'
 import { action, internalQuery, mutation, query } from './_generated/server'
 import { internal } from './_generated/api'
-import type { Doc } from './_generated/dataModel'
+import type { Doc, Id } from './_generated/dataModel'
 import { requireOwner, belongsTo } from './identity'
 import { buildPrintChart } from '../src/domain/printChart'
 
 function chartTrade(trade: Doc<'journalTrades'>, executions: Doc<'tradeExecutions'>[]) {
+  if (trade.state === 'open' || trade.exit === undefined || !trade.exitTime) throw new Error('This print has no closed execution.')
   return { id: String(trade._id), date: trade.date, ...(trade.exitDate ? { exitDate: trade.exitDate } : {}), pair: trade.pair, side: trade.side, lots: trade.lots, entry: trade.entry, exit: trade.exit, entryTime: trade.entryTime, exitTime: trade.exitTime, commission: trade.commission, swap: trade.swap, setup: trade.setup, tags: [], note: '', executions: executions.map(({ date, time, action, price, lots }) => ({ ...(date ? { date } : {}), time, action, price, lots })) }
 }
 
@@ -25,7 +26,7 @@ export const captureQueue = query({ args: { refresh: v.optional(v.number()) }, h
     const print = await ctx.db.get(job.printId)
     if (!print || !print.candles?.length || print.status !== 'pending_capture') continue
     const trade = await ctx.db.get(print.tradeId)
-    if (!trade || trade.accountId !== print.accountId || !belongsTo(trade.owner, owner) || !belongsTo(print.owner, owner)) continue
+    if (!trade || trade.state === 'open' || trade.exit === undefined || !trade.exitTime || trade.accountId !== print.accountId || !belongsTo(trade.owner, owner) || !belongsTo(print.owner, owner)) continue
     const executions = await ctx.db.query('tradeExecutions').withIndex('by_owner_trade', (q) => q.eq('owner', print.owner).eq('tradeId', trade._id)).collect()
     pending.push({ printId: print._id, tradeId: trade._id, pair: trade.pair, date: trade.date, ...(trade.exitDate ? { exitDate: trade.exitDate } : {}), side: trade.side, lots: trade.lots, entry: trade.entry, exit: trade.exit, entryTime: trade.entryTime, exitTime: trade.exitTime, commission: trade.commission, swap: trade.swap, setup: trade.setup, brokerSymbol: trade.brokerSymbol, executions: executions.map(({ date, time, action, price, lots }) => ({ ...(date ? { date } : {}), time, action, price, lots })), candles: print.candles, sourceRetrievedAt: print.sourceRetrievedAt, coverage: print.coverage })
     if (pending.length >= 3) break
@@ -101,14 +102,14 @@ export const artifact = query({ args: { tradeId: v.id('journalTrades') }, handle
   const owner = await requireOwner(ctx)
   const print = await ctx.db.query('tradePrints').withIndex('by_trade', (q) => q.eq('tradeId', tradeId)).unique()
   const trade = await ctx.db.get(tradeId)
-  if (!print || !trade || trade.accountId !== print.accountId || !belongsTo(print.owner, owner) || !belongsTo(trade.owner, owner)) return null
+  if (!print || !trade || trade.state === 'open' || trade.exit === undefined || !trade.exitTime || trade.accountId !== print.accountId || !belongsTo(print.owner, owner) || !belongsTo(trade.owner, owner)) return null
   const account = await ctx.db.get(print.accountId)
   if (!account || !belongsTo(account.owner, owner)) return null
   const executions = await ctx.db.query('tradeExecutions').withIndex('by_owner_trade', (q) => q.eq('owner', print.owner).eq('tradeId', tradeId)).collect()
   const capturedAt = print.capturedAt
   const sourceRetrievedAt = print.sourceRetrievedAt
   const chart = print.candles?.length && sourceRetrievedAt !== undefined ? buildPrintChart(chartTrade(trade, executions), print.candles, 'mt5_candles', new Date(sourceRetrievedAt).toISOString()) : null
-  return { status: print.status, imageAvailable: !!print.imageStorageId, capturedAt, sourceRetrievedAt, coverage: print.coverage, chart }
+  return { status: print.status, origin: print.origin, imageAvailable: !!print.imageStorageId, capturedAt, sourceRetrievedAt, coverage: print.coverage, chart }
 } })
 
 export const ownedImage = internalQuery({ args: { owner: v.string(), tradeId: v.id('journalTrades') }, handler: async (ctx, { owner, tradeId }) => {
@@ -120,14 +121,14 @@ export const ownedImage = internalQuery({ args: { owner: v.string(), tradeId: v.
 
 // Return bytes only to the signed-in owner. Storage URLs are bearer links and
 // are deliberately never returned to the browser.
-export const getImage = action({ args: { tradeId: v.id('journalTrades') }, handler: async (ctx, { tradeId }) => {
+export const getImage = action({ args: { tradeId: v.id('journalTrades') }, handler: async (ctx, { tradeId }): Promise<string | null> => {
   const owner = await requireOwner(ctx)
-  const storageId = await ctx.runQuery(internal.prints.ownedImage, { owner, tradeId })
+  const storageId: Id<'_storage'> | null = await ctx.runQuery(internal.prints.ownedImage, { owner, tradeId })
   if (!storageId) return null
   const blob = await ctx.storage.get(storageId)
-  if (!blob || blob.type !== 'image/png' || blob.size > 3_000_000) return null
+  if (!blob || !['image/png', 'image/jpeg', 'image/webp'].includes(blob.type) || blob.size > 8 * 1024 * 1024) return null
   const bytes = new Uint8Array(await blob.arrayBuffer())
   let binary = ''
   for (let start = 0; start < bytes.length; start += 0x8000) binary += String.fromCharCode(...bytes.subarray(start, start + 0x8000))
-  return `data:image/png;base64,${btoa(binary)}`
+  return `data:${blob.type};base64,${btoa(binary)}`
 } })

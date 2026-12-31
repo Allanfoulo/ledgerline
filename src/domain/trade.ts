@@ -1,5 +1,6 @@
 export const supportedPairs = ['EUR/USD', 'GBP/USD', 'AUD/USD', 'XAU/USD'] as const
 export type Pair = typeof supportedPairs[number]
+export type Side = 'Long' | 'Short'
 export type TradeInput = { date: string; exitDate?: string; pair: Pair; side: 'Long' | 'Short'; lots: number; entry: number; exit: number; entryTime: string; exitTime: string; commission: number; swap: number; setup: string }
 
 export function validateTrade(input: TradeInput): string[] {
